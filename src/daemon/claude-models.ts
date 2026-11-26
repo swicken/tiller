@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { findClaudeModel as findModel, type ClaudeModelInfo, type ClaudeModelList } from '../shared/protocol.js';
 import { buildChildEnv } from './pty.js';
 
-export interface DiscoverInput { path: string; configDir?: string; timeoutMs: number }
+/** signal: aborting it stops the child at once (ClaudeModels.shutdown). */
+export interface DiscoverInput { path: string; configDir?: string; timeoutMs: number; signal?: AbortSignal }
 export interface Discovery {
   /** `claude --version`'s version; rejects when claude is missing or fails. */
   version(i: DiscoverInput): Promise<string>;
@@ -48,7 +49,7 @@ function modelInfo(m: unknown): ClaudeModelInfo | undefined {
 
 export const claudeDiscovery: Discovery = {
   version: (i) => new Promise((resolve, reject) => {
-    execFile('claude', ['--version'], { env: discoveryEnv(i), timeout: i.timeoutMs, maxBuffer: 65_536 }, (err, stdout) => {
+    execFile('claude', ['--version'], { env: discoveryEnv(i), timeout: i.timeoutMs, maxBuffer: 65_536, signal: i.signal }, (err, stdout) => {
       const v = /^\s*(\S+)/.exec(stdout)?.[1];
       if (err || !v) reject(err ?? new Error('claude --version printed nothing')); else resolve(v);
     });
@@ -57,15 +58,22 @@ export const claudeDiscovery: Discovery = {
     const cwd = mkdtempSync(join(tmpdir(), 'tl-claude-models-')); // an empty directory: no project settings or CLAUDE.md
     const child = spawn('claude', ARGS, { cwd, env: discoveryEnv(i), stdio: ['pipe', 'pipe', 'pipe'] });
     let buf = '', err = '', done = false;
+    // Every way out stops the child and removes its directory, the daemon exiting included.
     const finish = (e: Error | undefined, value?: { version?: string; models: ClaudeModelInfo[] }) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      i.signal?.removeEventListener('abort', aborted);
+      process.off('exit', aborted);
       child.kill('SIGTERM');
       rmSync(cwd, { recursive: true, force: true });
       if (e) reject(e); else resolve(value!);
     };
     const timer = setTimeout(() => finish(new Error(`no initialize reply within ${i.timeoutMs / 1000}s`)), i.timeoutMs);
+    const aborted = () => finish(new Error('stopped: the daemon is shutting down'));
+    if (i.signal?.aborted) aborted();
+    i.signal?.addEventListener('abort', aborted);
+    process.once('exit', aborted);
     child.on('error', (e) => finish(e));
     child.on('exit', (code) => finish(new Error(`claude exited (${code}) before its initialize reply${err.trim() ? `: ${err.trim().slice(0, 300)}` : ''}`)));
     child.stderr.on('data', (d) => { err += d; });
@@ -105,23 +113,43 @@ export function launchEffort(effort: string | undefined, builtin: boolean, list:
   if (!effort) return {};
   const support = effortSupport(list, model, effort);
   if (builtin) return support ? { effort } : {};
-  return support === false ? { effort, warning: `Claude Code reports that model ${model ?? 'default'} does not support effort ${effort}; passing it as configured` } : { effort };
+  return support === false ? { effort, warning: `Claude Code reports that model ${model ?? 'default'} does not support effort ${effort}; passing it anyway, since it was set explicitly (spawn argument, preset or config)` } : { effort };
+}
+
+/** A cached entry as written by refresh, else undefined: the file is the daemon's, but may be hand-edited or from another version. */
+function validList(v: unknown): ClaudeModelList | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  if (typeof o.checkedAt !== 'number' || !Number.isFinite(o.checkedAt)) return undefined;
+  if (o.models !== undefined && !Array.isArray(o.models)) return undefined;
+  const models = (o.models as unknown[] | undefined)?.map(modelInfo);
+  if (models?.some((m) => !m)) return undefined;
+  return { checkedAt: o.checkedAt, ...(typeof o.version === 'string' ? { version: o.version } : {}), ...(models ? { models: models as ClaudeModelInfo[] } : {}), ...(typeof o.error === 'string' ? { error: o.error } : {}) };
 }
 
 export class ClaudeModels {
   private cache: Record<string, ClaudeModelList> = {};
   private loaded = false;
   private inflight = new Map<string, Promise<ClaudeModelList>>();
+  private readonly stop = new AbortController();
 
   constructor(private readonly file: string, private readonly path: string, private readonly discovery: Discovery = claudeDiscovery, private readonly timeoutMs = TIMEOUT_MS) {}
 
   private load(): void {
     if (this.loaded) return;
     this.loaded = true;
-    try {
-      const data = JSON.parse(readFileSync(this.file, 'utf8'));
-      if (data && typeof data === 'object') this.cache = data;
-    } catch { /* none yet, or unreadable: discover again */ }
+    let data: unknown;
+    try { data = JSON.parse(readFileSync(this.file, 'utf8')); } catch { return; } // none yet, or unreadable: discover again
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+    for (const [key, entry] of Object.entries(data)) {
+      const list = validList(entry);
+      if (list) this.cache[key] = list;
+    }
+  }
+
+  /** Stop every running check (its child is killed and its directory removed); nothing is saved after. */
+  shutdown(): void {
+    this.stop.abort();
   }
 
   /** The cached list for an account (undefined configDir: Claude's default home), whatever its age. */
@@ -138,7 +166,7 @@ export class ClaudeModels {
     const key = configDir ?? '';
     const running = this.inflight.get(key);
     if (running) return running;
-    const i = { path: this.path, configDir, timeoutMs: this.timeoutMs };
+    const i = { path: this.path, configDir, timeoutMs: this.timeoutMs, signal: this.stop.signal };
     const check = (async (): Promise<ClaudeModelList> => {
       const prev = this.get(configDir);
       let version: string | undefined;
@@ -151,6 +179,7 @@ export class ClaudeModels {
         return { ...(version ? { version } : {}), error: (e as Error).message, checkedAt: Date.now() };
       }
     })().then((entry) => {
+      if (this.stop.signal.aborted) return entry;
       this.cache[key] = entry;
       try { writeFileSync(this.file, `${JSON.stringify(this.cache, null, 2)}\n`); } catch (e) { console.error(`tiller: could not save ${this.file}: ${(e as Error).message}`); }
       if (entry.error) console.error(`tiller: Claude model discovery for ${configDir ?? 'the default Claude home'} failed: ${entry.error}`);
@@ -163,14 +192,12 @@ export class ClaudeModels {
   /** Refresh in the background when the account's last check is older than RECHECK_MS (or there is none). */
   refreshIfStale(configDir?: string, now = Date.now()): void {
     const prev = this.get(configDir);
-    if (!this.inflight.has(configDir ?? '') && (!prev || now - prev.checkedAt >= RECHECK_MS)) void this.refresh(configDir);
+    if (!this.stop.signal.aborted && !this.inflight.has(configDir ?? '') && (!prev || now - prev.checkedAt >= RECHECK_MS)) void this.refresh(configDir);
   }
 
-  /** The account's list for a reader that can wait: the cached one (refreshed in the background when stale), else a first check. */
-  async list(configDir?: string): Promise<ClaudeModelList> {
-    const prev = this.get(configDir);
-    if (!prev) return this.refresh(configDir);
+  /** The cached list without waiting (undefined until a first check ends), starting a background check when it is stale or missing. */
+  list(configDir?: string): ClaudeModelList | undefined {
     this.refreshIfStale(configDir);
-    return prev;
+    return this.get(configDir);
   }
 }

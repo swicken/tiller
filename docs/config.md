@@ -115,7 +115,7 @@ node launches without `--effort` and Claude Code uses its own default (medium fo
 current models); the node's record still shows the built-in value. An effort you or an
 agent chose, through a spawn argument, a preset or config, is always passed as given;
 when the discovered list says the model does not support it, the daemon logs a warning
-(`tiller: node <id>: Claude Code reports that model <model> does not support effort <effort>; passing it as configured`).
+(`tiller: node <id>: Claude Code reports that model <model> does not support effort <effort>; passing it anyway, since it was set explicitly (spawn argument, preset or config)`).
 Settings shows the shipped values as defaults; they are effective defaults, not
 overrides stored in your global file.
 
@@ -152,13 +152,20 @@ the SDK `initialize` control request (the data behind the Agent SDK's
 `supportedModels()`), so no prompt is sent and no model is called. The child runs in an
 empty temporary directory with `--bare`, `--no-session-persistence` and an empty strict
 MCP config, without any `TL_*` variable, and is stopped as soon as the reply arrives
-or after 20 seconds. Only each model's alias, resolved ID, name, description and effort
-support are kept, in `<home>/claude-models.json`, keyed by account and Claude Code
+or after 20 seconds. Stopping the daemon kills a running check's child and removes its directory. Only each
+model's alias, resolved ID, name, description and effort support are kept, in `<home>/claude-models.json`, keyed by account and Claude Code
 version.
 
-Each account is checked when the daemon starts, when Settings opens (at most every 10
-minutes, and immediately when there is no list yet), and in the background when a
-Claude node launches with a list older than 10 minutes. A check reruns the handshake
+Each account is checked when the daemon starts, and in the background when Settings
+opens or a Claude node launches and the account's list is missing or older than 10
+minutes. Settings never waits for a check: it shows the cached list, or none until the
+first check ends.
+
+Whether a node's effort is built-in is recorded on the node (`effortSource`) whenever
+the effort is resolved: at spawn, restart, follow-up and harness change. A later config
+change does not turn a recorded built-in effort into a chosen one; restart re-resolves
+it. A node recorded before this field counts as built-in unless its spawn, its preset or
+the current config sets its effort. A check reruns the handshake
 only when `claude --version` differs from the cached version. A failure is recorded
 in place of the list and logged; it never blocks a spawn or the daemon's start.
 `tl models` prints the cached list for each account.
@@ -215,7 +222,7 @@ repository file, so the request must also carry the snapshot's `homeRevision`; a
 GET and POST replies also carry `claudeModels`, the discovered models of the effective
 account (`claudeAccount.effective`): `{ version, models, error, checkedAt }`, as described in
 [Claude model discovery](#claude-model-discovery). It is absent when the daemon runs without
-discovery or that account is not configured.
+discovery, before the first check of that account ends (the request never waits for one), or when that account is not configured.
 
 Save with `POST /api/settings` and a JSON body such as:
 

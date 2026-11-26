@@ -22,7 +22,7 @@ import { CompletionGate, gateFor } from './completion-gate.js';
 import type { CompletionWatches } from './completion-watches.js';
 import { NodeTokens } from './node-tokens.js';
 import { lifecycleRefusal } from './lifecycle-guards.js';
-import { nodeBuiltinEffort, nodeDefaults, resolveSpawn, restartSelection, spawnTarget } from './spawn-policy.js';
+import { legacyEffortSource, nodeBuiltinEffort, nodeDefaults, resolveSpawn, restartSelection, spawnTarget } from './spawn-policy.js';
 
 import { DAEMON, deliver, handoverInbox, holdDeliveries, HUMAN, inScope, saveInboxForRestart, submitting, waitForDeliveries } from './messaging.js';
 import { NodeRegistry } from './nodes.js';
@@ -413,7 +413,7 @@ export class NodeManager extends EventEmitter {
     const parentId = req.parentId ?? null, dir = this.projectDir(req);
     const config = loadConfig(dir, this.home);
     const parent = parentId ? this.registry.get(parentId) : undefined, parentRt = parent && this.runtimes.get(parent.id);
-    const { role, profile, model, effort, explicit, account, permissionMode, isolation } = resolveSpawn({
+    const { role, profile, model, effort, effortSource, explicit, account, permissionMode, isolation } = resolveSpawn({
       req, adapterId: adapter?.id, config,
       parent: parent && { rec: parent, observedMode: parentRt?.status?.permissionMode, launchedPreset: parentRt?.launchedPreset },
       loadPreset: (name) => loadPreset(name, dir, this.home),
@@ -433,7 +433,7 @@ export class NodeManager extends EventEmitter {
     }
     const rec = this.registry.create({ // the resolved fields, so restart keeps them
       parentId, kind: req.kind, ...(req.harness ? { harness: req.harness } : {}), title: req.title, cwd: req.cwd,
-      model, effort, ...(adapter ? { explicit } : {}), ...(account ? { account } : {}), permissionMode, role, profile, preset: req.preset,
+      model, effort, ...(effortSource ? { effortSource } : {}), ...(adapter ? { explicit } : {}), ...(account ? { account } : {}), permissionMode, role, profile, preset: req.preset,
       sessionId: adapter ? req.followup?.sessionId ?? randomUUID() : undefined,
       ...(adapter && adapter.id !== 'claude' && req.followup?.transcriptPath ? { transcriptPath: req.followup.transcriptPath } : {}),
       ...(adapter && adapter.id !== 'claude' && req.followup?.previousSessions ? { previousSessions: req.followup.previousSessions } : {}),
@@ -617,7 +617,7 @@ export class NodeManager extends EventEmitter {
     const rt = this.runtimes.get(id)!;
     const refusal = lifecycleRefusal('restart', id, rec, rt);
     if (refusal) return { ok: false, error: refusal };
-    let fresh: Pick<NodeRecord, 'model' | 'effort'> = {};
+    let fresh: Pick<NodeRecord, 'model' | 'effort' | 'effortSource'> = {};
     if (isAgentKind(rec.kind)) {
       const harness = harnessFor(rec);
       try {
@@ -673,7 +673,7 @@ export class NodeManager extends EventEmitter {
     let disrupted = false;
     try {
       const adapter = adapterFor({ kind: 'agent', harness });
-      const defaults = nodeDefaults(loadConfig(this.projectDir(rec), this.home), harness, rec);
+      const config = loadConfig(this.projectDir(rec), this.home), defaults = nodeDefaults(config, harness, rec);
       if (defaults.effort && !isSupportedEffort(harness, defaults.effort)) throw new Error(`unsupported ${harness} effort: ${defaults.effort}`);
       // Explicit confirmation resets preset/model/effort/permission overrides to target defaults.
       requireHarnessExecutable(harness, this.path);
@@ -707,7 +707,7 @@ export class NodeManager extends EventEmitter {
       const sessionHistory = this.priorSessions(id), from = harnessFor(rec), sessionId = randomUUID();
       this.registry.update(id, { kind: 'agent', harness, sessionId, transcriptPath: undefined,
         previousSessions: sessionChain(rec), sessionHistory,
-        credentialGeneration: randomUUID(), model: defaults.model, effort: defaults.effort, explicit: [], permissionMode: undefined, preset: undefined,
+        credentialGeneration: randomUUID(), model: defaults.model, effort: defaults.effort, effortSource: defaults.effort === undefined ? undefined : nodeBuiltinEffort(config, harness, rec) ? 'builtin' : 'chosen', explicit: [], permissionMode: undefined, preset: undefined,
         forkSession: undefined, lastCost: undefined });
       clearTimeout(rt.interruptTimer);
       rt.lastHookAt = rt.turnStart = rt.lastCostEvent = undefined;
@@ -1090,6 +1090,7 @@ export class NodeManager extends EventEmitter {
       this.registry.setStopped(this.drainState?.reason ?? 'the daemon was stopped');
     }
     this.shutDown = true;
+    this.claudeModels?.shutdown();
     clearTimeout(this.drainState?.lease);
     if (opts.clearLive) this.registry.setLive([]);
     clearInterval(this.sweepTimer);
@@ -1200,12 +1201,12 @@ export class NodeManager extends EventEmitter {
   }
 
   /**
-   * The --effort for a Claude node (see launchEffort): its recorded effort is built-in when the spawn chose none (a legacy
-   * record without explicit counts as chosen) and the current config still resolves that same built-in value.
+   * The --effort for a Claude node (see launchEffort), by how its recorded effort was chosen (NodeRecord.effortSource;
+   * legacyEffortSource for a record from before that field).
    */
-  private claudeEffort(rec: NodeRecord, config: Config, configDir: string | undefined): string | undefined {
+  private claudeEffort(rec: NodeRecord, config: Config, configDir: string | undefined, preset: Partial<Preset> | undefined): string | undefined {
     if (!rec.effort) return undefined;
-    const builtin = !!rec.explicit && !rec.explicit.includes('effort') && nodeBuiltinEffort(config, 'claude', rec) && nodeDefaults(config, 'claude', rec).effort === rec.effort;
+    const builtin = (rec.effortSource ?? legacyEffortSource(rec.explicit, preset?.effort !== undefined, nodeBuiltinEffort(config, 'claude', rec))) === 'builtin';
     this.claudeModels?.refreshIfStale(configDir);
     const { effort, warning } = launchEffort(rec.effort, builtin, this.claudeModels?.get(configDir), rec.model);
     if (warning) console.error(`tiller: node ${rec.id}: ${warning}`);
@@ -1229,12 +1230,13 @@ export class NodeManager extends EventEmitter {
     }
     const config = loadConfig(this.projectDir(rec), this.home);
     const claudeConfigDir = adapter?.id === 'claude' ? this.claudeDirOf(rec) : undefined;
-    const effort = adapter?.id === 'claude' ? this.claudeEffort(rec, config, claudeConfigDir) : rec.effort;
+    const preset = rec.preset ? loadPreset(rec.preset, this.projectDir(rec), this.home) : undefined;
+    const effort = adapter?.id === 'claude' ? this.claudeEffort(rec, config, claudeConfigDir, preset) : rec.effort;
     const input: LaunchInput = {
       nodeId: id, nodeDir: this.launchDir(id), endpoint: this.endpoint, path: this.path, harness: adapter?.id,
       title: rec.title, parentId: rec.parentId, home: this.home, cwd: this.projectDir(rec), role: rec.role, profile: rec.profile, sessionId: rec.sessionId ?? '',
       resume, forkSession, transcriptPath: rec.transcriptPath, prompt, model: rec.model, effort, permissionMode: rec.permissionMode, worktree: rec.worktree, sharesWorktreeOf: owner?.id, sessionDir,
-      preset: rec.preset ? loadPreset(rec.preset, this.projectDir(rec), this.home) : undefined,
+      preset,
       inheritMcpServers: config.claude.inheritMcpServers, piExtensions: config.pi.extensions,
       claudeConfigDir,
     };

@@ -365,6 +365,41 @@ describe('NodeManager harness delegation and lifecycle', () => {
     expect(discovery.handshake).not.toHaveBeenCalled();
   });
 
+  it('gates on how the recorded effort was chosen, not on today\'s config, and treats a legacy record\'s re-resolved effort as built-in', async () => {
+    writeFileSync(join(home, 'claude-models.json'), JSON.stringify({ '': { version: '1', checkedAt: Date.now(), models: [{ value: 'old', supportsEffort: false }] } }));
+    await m.shutdown();
+    m = new NodeManager({ home, shell: '/bin/sh', claudeModels: new ClaudeModels(join(home, 'claude-models.json'), '/nonexistent', { version: async () => '1', handshake: async () => { throw new Error('not called'); } }) });
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ profiles: { claude: { mechanical: { model: 'old' } } } }));
+    const node = await claude({ profile: 'mechanical' });
+    expect(m.registry.get(node.id)).toMatchObject({ effort: 'low', effortSource: 'builtin' });
+    const resume = async () => { // a resumable conversation for the current session
+      const transcriptPath = join(home, `${m.registry.get(node.id)!.sessionId}.jsonl`);
+      writeFileSync(transcriptPath, '{}\n');
+      m.registry.update(node.id, { transcriptPath });
+      exit(0);
+      return m.resume(node.id);
+    };
+    expect(effortArg()).toBeUndefined();
+    // The user then configures an effort for the profile: the node's recorded built-in low is still checked on resume.
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ profiles: { claude: { mechanical: { model: 'old', effort: 'high' } } } }));
+    expect(await resume()).toEqual({ ok: true });
+    expect(effortArg()).toBeUndefined();
+    // A record from before explicit and effortSource: restart re-resolves its effort from config and records the source.
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ profiles: { claude: { mechanical: { model: 'old' } } } }));
+    m.registry.update(node.id, { explicit: undefined, effortSource: undefined, effort: 'max' });
+    expect(m.restart(node.id)).toEqual({ ok: true });
+    expect(m.registry.get(node.id)).toMatchObject({ effort: 'low', effortSource: 'builtin' });
+    expect(effortArg()).toBeUndefined();
+    // Resumed as is, a legacy record is built-in unless a spawn argument, preset or config supplies its effort.
+    m.registry.update(node.id, { explicit: undefined, effortSource: undefined });
+    expect(await resume()).toEqual({ ok: true });
+    expect(effortArg()).toBeUndefined();
+    m.registry.update(node.id, { explicit: ['effort'] });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await resume()).toEqual({ ok: true });
+    expect(effortArg()).toBe('low');
+  });
+
   it('selects profiles independently of roles and resolves each spawn field before persisting it', async () => {
     writeFileSync(join(home, 'config.json'), JSON.stringify({
       roles: { worker: { model: 'claude-only', effort: 'max' } },

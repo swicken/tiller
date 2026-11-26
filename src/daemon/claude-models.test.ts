@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -75,6 +75,31 @@ describe('ClaudeModels cache', () => {
     expect(c.get()?.models).toBeUndefined();
   });
 
+  it('drops cache entries of the wrong shape when loading, and a top-level non-object entirely', () => {
+    const file = join(tmp(), 'm.json');
+    writeFileSync(file, JSON.stringify({
+      good: { version: '1', checkedAt: 5, models: [{ value: 'opus', supportsEffort: true, supportedEffortLevels: ['low'] }] },
+      failed: { checkedAt: 5, error: 'timeout' },
+      notArray: { checkedAt: 5, models: { value: 'opus' } }, noCheckedAt: { models: [] }, badModel: { checkedAt: 5, models: [{ value: 3 }] }, scalar: 7,
+    }));
+    const c = new ClaudeModels(file, '/bin', fake());
+    expect(c.get('good')).toEqual({ version: '1', checkedAt: 5, models: [{ value: 'opus', supportsEffort: true, supportedEffortLevels: ['low'] }] });
+    expect(c.get('failed')).toEqual({ checkedAt: 5, error: 'timeout' });
+    for (const key of ['notArray', 'noCheckedAt', 'badModel', 'scalar']) expect(c.get(key)).toBeUndefined();
+    writeFileSync(file, JSON.stringify([{ checkedAt: 5 }]));
+    expect(new ClaudeModels(file, '/bin', fake()).get('0')).toBeUndefined();
+  });
+
+  it('list never waits: undefined until a first check ends, which it starts in the background', async () => {
+    let release!: () => void;
+    const d = { version: async () => '1', handshake: () => new Promise<{ models: { value: string }[] }>((r) => { release = () => r({ models }); }) };
+    const c = new ClaudeModels(join(tmp(), 'm.json'), '/bin', d);
+    expect(c.list()).toBeUndefined();
+    await vi.waitFor(() => expect(release).toBeDefined());
+    release();
+    await vi.waitFor(() => expect(c.list()?.models).toEqual(models));
+  });
+
   it('refreshes in the background only when the last check is stale', async () => {
     const d = fake(), c = new ClaudeModels(join(tmp(), 'm.json'), '/bin', d);
     await c.refresh();
@@ -129,6 +154,21 @@ setInterval(() => {}, 1000);
     await expect(claudeDiscovery.handshake({ path: empty.path, timeoutMs: 5000 })).rejects.toThrow(/no models/);
     const silent = fakeBin('');
     await expect(claudeDiscovery.handshake({ path: silent.path, timeoutMs: 300 })).rejects.toThrow(/no initialize reply/);
+  });
+
+  it('stops a running handshake at shutdown: the child is killed, its directory removed and nothing saved', async () => {
+    const { path, log } = fakeBin('fs.writeFileSync(' + JSON.stringify('PIDFILE') + ', String(process.pid));');
+    const pidFile = join(tmp(), 'pid');
+    writeFileSync(join(path.split(':')[0], 'claude'), readFileSync(join(path.split(':')[0], 'claude'), 'utf8').replace('PIDFILE', pidFile));
+    const file = join(tmp(), 'm.json'), c = new ClaudeModels(file, path);
+    const check = c.refresh();
+    await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 5000 });
+    const pid = Number(readFileSync(pidFile, 'utf8')), cwd = JSON.parse(readFileSync(log, 'utf8')).cwd;
+    c.shutdown();
+    expect(await check).toMatchObject({ error: expect.stringContaining('shutting down') });
+    expect(existsSync(cwd)).toBe(false);
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5000 });
+    expect(existsSync(file)).toBe(false);
   });
 
   it('rejects when claude is missing', async () => {

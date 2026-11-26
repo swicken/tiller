@@ -222,7 +222,8 @@ describe('admin HTTP API', () => {
     expect((await (await request()).json()).claudeModels).toBeUndefined();
     const models = [{ value: 'opus', resolvedModel: 'claude-opus-5-5' }];
     (manager as { claudeModels?: ClaudeModels }).claudeModels = new ClaudeModels(join(home, 'claude-models.json'), '/bin', { version: async () => '1', handshake: async () => ({ version: '1', models }) });
-    expect((await (await request()).json()).claudeModels).toMatchObject({ version: '1', models });
+    expect((await (await request()).json()).claudeModels).toBeUndefined(); // never waits for the first check, which it starts
+    await vi.waitFor(async () => expect((await (await request()).json()).claudeModels).toMatchObject({ version: '1', models }));
     expect((await (await request('GET', `?scope=project&nodeId=${nodeId}`)).json()).claudeModels).toMatchObject({ models });
   });
 

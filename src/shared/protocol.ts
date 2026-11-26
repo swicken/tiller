@@ -154,6 +154,8 @@ export interface Pending {
   blocked?: string;
 }
 
+export type EffortSource = 'builtin' | 'chosen';
+
 export interface NodeRecord {
   id: string;
   parentId: string | null;
@@ -166,6 +168,12 @@ export interface NodeRecord {
   effort?: Effort;
   /** Which of model and effort the spawn chose (argument or preset); restart re-resolves the others from current config. Absent only on records from before this field: restart then keeps just what their preset sets. */
   explicit?: ('model' | 'effort')[];
+  /**
+   * How effort was chosen, set whenever it is resolved (spawn, restart, follow-up, harness change): 'builtin' is Tiller's
+   * built-in default (SETTINGS_PROFILE_DEFAULTS), which a Claude launch passes only when discovery says the model supports
+   * it; 'chosen' came from a spawn argument, preset or config. Absent on older records: see legacyEffortSource.
+   */
+  effortSource?: EffortSource;
   /** Tiller Claude account name (home config claude.accounts), set at spawn and inherited from the parent; never re-resolved. Absent: Claude's default home. */
   account?: string;
   permissionMode?: string;
@@ -269,6 +277,8 @@ export interface ArchivedNode {
   effort?: Effort;
   /** NodeRecord.explicit, so a follow-up keeps it. */
   explicit?: ('model' | 'effort')[];
+  /** NodeRecord.effortSource, so a follow-up keeps it. */
+  effortSource?: EffortSource;
   /** NodeRecord.account, so a follow-up stays in the same Claude account. */
   account?: string;
   role?: Role;
@@ -343,7 +353,6 @@ export interface UsageReport {
   removedWindows?: { windowId: string; observedAt: number }[];
 }
 
-/** A configured Claude account (home config claude.accounts) with its login state. loggedIn null: not checked or unknown. */
 /** One model Claude Code's SDK `initialize` reply lists for an account (value is the alias or ID passed as --model). */
 export interface ClaudeModelInfo { value: string; resolvedModel?: string; displayName?: string; description?: string; supportsEffort?: boolean; supportedEffortLevels?: string[] }
 /** An account's discovered models, keyed in the daemon by account and Claude Code version; error when discovery failed. */
@@ -355,6 +364,7 @@ export function findClaudeModel(list: ClaudeModelList | undefined, model: string
   return find(want) ?? find(want.replace(/\[[^\]]*\]$/, ''));
 }
 
+/** A configured Claude account (home config claude.accounts) with its login state. loggedIn null: not checked or unknown. */
 export interface ClaudeAccountView {
   name: string; configDir?: string; projects: string[]; isDefault: boolean;
   loggedIn: boolean | null; email?: string; orgName?: string; loginCommand: string; error?: string;

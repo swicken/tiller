@@ -713,6 +713,9 @@ it('suggests the account\'s discovered Claude models and warns, without blocking
   expect(options).toEqual([['opus', 'opus: Opus 5.5'], ['haiku', 'haiku: claude-haiku-5-5']]);
   const note = () => elements(tree).filter((e) => e.props.role === 'note').map(text);
   expect(note()).toEqual(['Claude Code 2.1.332 does not list custom for this account. It may still work, as the list can be out of date.']);
+  const id = 'setting-profiles.claude.implementation.model';
+  expect(input('profiles.claude.implementation.model').props['aria-describedby']).toBe(`${id}-help ${id}-model`);
+  expect(elements(tree).find((e) => e.props.role === 'note')!.props.id).toBe(`${id}-model`);
   input('profiles.claude.implementation.model').props.onChange({ target: { value: 'claude-opus-5-5' } }); render();
   expect(note()).toEqual([]);
   input('profiles.claude.implementation.model').props.onChange({ target: { value: 'other' } }); render();
