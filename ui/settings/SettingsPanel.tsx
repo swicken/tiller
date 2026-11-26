@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { token } from '../url';
 import { refreshUsage, send } from '../conn';
 import { useStore } from '../store';
-import { accountOptionLabel, accountStatus, accountsError, buildChanges, cliStatus, fieldPreview, groups, inputValue, optionLabel, profileFields, type Field, type Scope, type SettingsSnapshot } from './settings-model';
+import { accountOptionLabel, accountStatus, accountsError, buildChanges, claudeModelOptions, claudeModelWarning, cliStatus, isClaudeModelField, fieldPreview, groups, inputValue, optionLabel, profileFields, type Field, type Scope, type SettingsSnapshot } from './settings-model';
 import { HARNESSES, HARNESS_LABELS, PROFILES } from '../../src/shared/protocol';
 import { Modal } from '../controls/Modal';
 import { Select } from '../controls/Select';
@@ -301,6 +301,7 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
     const value = !explicit && !drafted && !previewUnavailable ? inputValue(entry?.value, field) : raw;
     const defaultSuffix = !explicit && !previewUnavailable ? ' (default)' : '';
     const showDetail = previewUnavailable || explicit || drafted;
+    const modelWarning = isClaudeModelField(key) && !previewUnavailable ? claudeModelWarning(snapshot, value) : undefined;
     const props = { id, disabled: busy || needsCommand, value, placeholder: previewUnavailable ? 'Preview available after save' : key === 'gate.command' ? 'No completion check configured' : undefined, 'aria-describedby': `${id}-help`, onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => edit(key, e.target.value) };
     return <div className={`settings-field${key === 'gate.command' ? ' settings-command-field' : ''}`} key={key}>
       <div className="settings-label"><label id={`${id}-label`} htmlFor={id}>{key.startsWith('profiles.') ? key.endsWith('.model') ? 'Model' : 'Effort' : label}</label>
@@ -312,7 +313,8 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
           {!value && <option value="">{previewUnavailable ? 'Preview available after save' : `Harness default / unset${defaultSuffix}`}</option>}
           {value && !field.options.includes(value) && <option value={value}>{value}{defaultSuffix || ' (current)'}</option>}
           {field.options.map((option) => <option key={option} value={option}>{optionLabel(key, option)}{option === value ? defaultSuffix : ''}</option>)}
-        </Select> : field.type === 'lines' ? <textarea {...props} rows={3} /> : <input {...props} list={key.startsWith('profiles.claude.') && key.endsWith('.model') ? 'settings-claude-models' : undefined} type={field.type === 'number' ? 'number' : 'text'} min={field.min} step={field.integer ? 1 : 'any'} />}
+        </Select> : field.type === 'lines' ? <textarea {...props} rows={3} /> : <input {...props} list={isClaudeModelField(key) ? 'settings-claude-models' : undefined} type={field.type === 'number' ? 'number' : 'text'} min={field.min} step={field.integer ? 1 : 'any'} />}
+        {modelWarning && <p className="settings-account-note" role="note">{modelWarning}</p>}
         {showDetail && <div className="settings-detail">
           {previewUnavailable && <span>Preview unavailable until legacy role changes are saved.</span>}
           {explicit && <span>Custom setting</span>}
@@ -363,7 +365,7 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
         })}</ul>
       </section>}
       {snapshot && <form id="settings-form" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-        <datalist id="settings-claude-models">{['opus', 'sonnet', 'haiku'].map((model) => <option key={model} value={model} />)}</datalist>
+        <datalist id="settings-claude-models">{claudeModelOptions(snapshot).map((m) => <option key={m.value} value={m.value} label={m.label} />)}</datalist>
         {category !== 'CLI diagnostics' && <section className="settings-section" aria-labelledby="settings-category-title">
           <div className="settings-page-heading"><h1 id="settings-category-title">{active.title}{harnessTitles.includes(active.title) ? ' task profiles' : ''}</h1>
           {active.help && <p>{active.help}</p>}</div>

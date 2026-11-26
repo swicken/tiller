@@ -100,17 +100,24 @@ rewritten. Pi uses its provider’s defaults because its model IDs are provider-
 
 | Task profile | Claude model | Claude effort | Codex model | Codex effort |
 | --- | --- | --- | --- | --- |
-| Orchestrator | `opus` | CLI default | `gpt-6-astra` | medium |
-| Implementation | `sonnet` | CLI default | `gpt-6.1-sol` | medium |
-| Explorer | `haiku` | CLI default | `gpt-6-luna` | high |
-| Mechanical | `haiku` | CLI default | `gpt-6-luna` | low |
-| Reviewer | `opus` | CLI default | `gpt-6.1-sol` | high |
+| Orchestrator | `opus` | high | `gpt-6-astra` | medium |
+| Implementation | `opus` | medium | `gpt-6.1-sol` | medium |
+| Explorer | `haiku` | medium | `gpt-6-luna` | high |
+| Mechanical | `haiku` | low | `gpt-6-luna` | low |
+| Reviewer | `opus` | high | `gpt-6.1-sol` | high |
 
 Claude aliases and custom models can resolve to models that do not support effort
-controls, so Tiller does not force Claude effort. User-configured effort remains
-unchanged. Staging Claude recommendations changes models only. Global Settings
-labels shipped values **Tiller default**;
-these are effective defaults, not overrides stored in your global file.
+controls, and an unsupported `--effort` can break a launch. Tiller therefore passes a
+built-in Claude effort only when the account's [discovered model list](#claude-model-discovery)
+says the node's model supports that level. When no list is known yet (discovery is
+still running, failed, or `claude` is missing), or the model is not in the list, the
+node launches without `--effort` and Claude Code uses its own default (medium for
+current models); the node's record still shows the built-in value. An effort you or an
+agent chose, through a spawn argument, a preset or config, is always passed as given;
+when the discovered list says the model does not support it, the daemon logs a warning
+(`tiller: node <id>: Claude Code reports that model <model> does not support effort <effort>; passing it as configured`).
+Settings shows the shipped values as defaults; they are effective defaults, not
+overrides stored in your global file.
 
 Existing `roles` settings apply only to Claude; they never supply Claude model IDs
 to Codex or Pi. Model IDs in explicit spawn arguments and presets pass through
@@ -137,6 +144,25 @@ To customize Codex task defaults, add the desired fields to either config file:
 
 For example, `tl config --cwd /path/to/repo` includes `profiles.codex.reviewer.model` and the file that supplied it. A project can override just its effort while retaining the home model. A spawn’s explicit model can override its preset model while effort still comes from that preset or profile config.
 
+## Claude model discovery
+
+The daemon asks Claude Code which models each Claude account can use: the default
+Claude home and each `claude.accounts` entry's `configDir`. It runs `claude` with only
+the SDK `initialize` control request (the data behind the Agent SDK's
+`supportedModels()`), so no prompt is sent and no model is called. The child runs in an
+empty temporary directory with `--bare`, `--no-session-persistence` and an empty strict
+MCP config, without any `TL_*` variable, and is stopped as soon as the reply arrives
+or after 20 seconds. Only each model's alias, resolved ID, name, description and effort
+support are kept, in `<home>/claude-models.json`, keyed by account and Claude Code
+version.
+
+Each account is checked when the daemon starts, when Settings opens (at most every 10
+minutes, and immediately when there is no list yet), and in the background when a
+Claude node launches with a list older than 10 minutes. A check reruns the handshake
+only when `claude --version` differs from the cached version. A failure is recorded
+in place of the list and logged; it never blocks a spawn or the daemon's start.
+`tl models` prints the cached list for each account.
+
 ## Settings HTTP API
 
 Open **Settings** and choose **Global · all repositories** for shared defaults or
@@ -156,14 +182,14 @@ saving; they do not show a predicted value. Model and effort inherit independent
 Removing a repository profile override can retain a repository legacy role value
 rather than the global value.
 
-Claude and Codex each show their built-in **Recommended defaults** in a model/effort table.
-**Stage recommended defaults** customizes only that harness’s listed profile values
-in the draft. Claude effort rows marked CLI default retain any configured effort. Review or cancel them before choosing **Save repository settings** or
-**Save global settings**. Claude suggestions use the supported `opus`, `sonnet`,
-and `haiku` CLI aliases; versions and availability depend on your provider
-([Claude model reference](https://code.claude.com/docs/en/model-config#model-aliases)).
-Custom model IDs remain editable. Nothing is written until Save; changing scope
-or closing with unsaved edits requires choosing whether to discard them.
+Claude model fields (task profiles and legacy roles) suggest the models Claude Code
+lists for the account root nodes here run in, labelled with what each resolves to, such
+as `opus: Opus 5.5`. Before discovery has a list, they suggest the `opus`, `sonnet`
+and `haiku` aliases ([Claude model reference](https://code.claude.com/docs/en/model-config#model-aliases)).
+Custom model IDs remain editable. A model the account's list does not have shows a
+note under the field; saving is still allowed, since the list can be out of date.
+Nothing is written until **Save changes**; changing scope or closing with unsaved
+edits requires choosing whether to discard them.
 
 The human Settings editor uses `GET /api/settings?scope=home` or
 `GET /api/settings?scope=project&nodeId=<existing-node-id>`. Both require
@@ -185,6 +211,11 @@ the global `claude.account`, and `claudeAccount` `{ effective, project }` names 
 entry that decides it. Saving it rewrites those `projects` lists in the home file, never the
 repository file, so the request must also carry the snapshot's `homeRevision`; a stale one is a
 409 like a stale `revision`. A name must be in `claude.accounts`.
+
+GET and POST replies also carry `claudeModels`, the discovered models of the effective
+account (`claudeAccount.effective`): `{ version, models, error, checkedAt }`, as described in
+[Claude model discovery](#claude-model-discovery). It is absent when the daemon runs without
+discovery or that account is not configured.
 
 Save with `POST /api/settings` and a JSON body such as:
 

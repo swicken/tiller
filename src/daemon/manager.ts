@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { type Profile, harnessFor, isAgentKind, NEEDS_YOU_STATES, type Harness, type ArchivedNode, type Diff, type DigestItem, type Drain, type Transcript, type GitState, type ModEvent, type NodeKind, type NodeRecord, type NodeStatus, type NodeView, type Outcome, type Suggestion, type Effort, type Isolation, type Role, type Usage, type Worktree } from '../shared/protocol.js';
 import { loadConfig, type Config } from './config.js';
 import { UsageRegistry } from './usage.js';
+import { launchEffort, type ClaudeModels } from './claude-models.js';
 import { accountForProject, claudeConfigDir, claudeHomeOf, claudeHomes } from './claude-accounts.js';
 import { homeDir } from './home.js';
 import { ensurePresets, loadPreset, type Preset } from './presets.js';
@@ -21,7 +22,7 @@ import { CompletionGate, gateFor } from './completion-gate.js';
 import type { CompletionWatches } from './completion-watches.js';
 import { NodeTokens } from './node-tokens.js';
 import { lifecycleRefusal } from './lifecycle-guards.js';
-import { nodeDefaults, resolveSpawn, restartSelection, spawnTarget } from './spawn-policy.js';
+import { nodeBuiltinEffort, nodeDefaults, resolveSpawn, restartSelection, spawnTarget } from './spawn-policy.js';
 
 import { DAEMON, deliver, handoverInbox, holdDeliveries, HUMAN, inScope, saveInboxForRestart, submitting, waitForDeliveries } from './messaging.js';
 import { NodeRegistry } from './nodes.js';
@@ -124,6 +125,8 @@ export interface ManagerOptions {
   path?: string;
   /** How long changeHarness waits for the old process to exit, and shutdown for its background work. Defaults to PtySession.terminate's. */
   terminateTimeoutMs?: number;
+  /** The Claude accounts' discovered models (see claude-models.ts); without it, built-in Claude efforts are never passed. */
+  claudeModels?: ClaudeModels;
 }
 
 export interface NotifyEvent { id: string; kind: 'done' | 'needsYou' | 'errored' | 'exited'; title: string; body?: string }
@@ -196,6 +199,7 @@ export class NodeManager extends EventEmitter {
   readonly runtimes = new Map<string, NodeRuntime>();
   /** PATH handed to children. */
   readonly path: string;
+  readonly claudeModels?: ClaudeModels;
   /** The human's shell beside each agent node (the Terminal tab). */
   readonly shells: Shells;
   /** Set by shutdown: the live set is then frozen, so the PTYs' exits do not empty it. */
@@ -223,6 +227,7 @@ export class NodeManager extends EventEmitter {
     this.shell = opts.shell ?? process.env.SHELL ?? '/bin/sh';
     this.path = opts.path ?? process.env.PATH ?? '';
     this.terminateTimeoutMs = opts.terminateTimeoutMs;
+    this.claudeModels = opts.claudeModels;
     this.shells = new Shells(this, this.shell);
     this.usageRegistry = new UsageRegistry(this.path, () => claudeHomes(this.home).filter((d): d is string => !!d));
     mkdirSync(join(this.home, 'nodes'), { recursive: true, mode: 0o700 });
@@ -1194,6 +1199,20 @@ export class NodeManager extends EventEmitter {
     rmSync(this.nodeDir(id), { recursive: true, force: true });
   }
 
+  /**
+   * The --effort for a Claude node (see launchEffort): its recorded effort is built-in when the spawn chose none (a legacy
+   * record without explicit counts as chosen) and the current config still resolves that same built-in value.
+   */
+  private claudeEffort(rec: NodeRecord, config: Config, configDir: string | undefined): string | undefined {
+    if (!rec.effort) return undefined;
+    const builtin = !!rec.explicit && !rec.explicit.includes('effort') && nodeBuiltinEffort(config, 'claude', rec) && nodeDefaults(config, 'claude', rec).effort === rec.effort;
+    this.claudeModels?.refreshIfStale(configDir);
+    const { effort, warning } = launchEffort(rec.effort, builtin, this.claudeModels?.get(configDir), rec.model);
+    if (warning) console.error(`tiller: node ${rec.id}: ${warning}`);
+    if (builtin && !effort) console.log(`tiller: node ${rec.id}: not passing built-in effort ${rec.effort}; the discovered model list does not confirm ${rec.model ?? 'the default model'} supports it`);
+    return effort;
+  }
+
   launch(id: string, prompt: string | undefined, resume: boolean): void {
     let rec = this.registry.get(id)!;
     // A follow-up's first launch (every launch sets lastActiveAt) resumes the session its record was created with.
@@ -1209,13 +1228,15 @@ export class NodeManager extends EventEmitter {
       rec = this.registry.update(id, { transcriptPath: adapter.prepareTranscript(rec, sessionDir, resume) })!;
     }
     const config = loadConfig(this.projectDir(rec), this.home);
+    const claudeConfigDir = adapter?.id === 'claude' ? this.claudeDirOf(rec) : undefined;
+    const effort = adapter?.id === 'claude' ? this.claudeEffort(rec, config, claudeConfigDir) : rec.effort;
     const input: LaunchInput = {
       nodeId: id, nodeDir: this.launchDir(id), endpoint: this.endpoint, path: this.path, harness: adapter?.id,
       title: rec.title, parentId: rec.parentId, home: this.home, cwd: this.projectDir(rec), role: rec.role, profile: rec.profile, sessionId: rec.sessionId ?? '',
-      resume, forkSession, transcriptPath: rec.transcriptPath, prompt, model: rec.model, effort: rec.effort, permissionMode: rec.permissionMode, worktree: rec.worktree, sharesWorktreeOf: owner?.id, sessionDir,
+      resume, forkSession, transcriptPath: rec.transcriptPath, prompt, model: rec.model, effort, permissionMode: rec.permissionMode, worktree: rec.worktree, sharesWorktreeOf: owner?.id, sessionDir,
       preset: rec.preset ? loadPreset(rec.preset, this.projectDir(rec), this.home) : undefined,
       inheritMcpServers: config.claude.inheritMcpServers, piExtensions: config.pi.extensions,
-      claudeConfigDir: adapter?.id === 'claude' ? this.claudeDirOf(rec) : undefined,
+      claudeConfigDir,
     };
     const spec = adapter ? adapter.launch(input) : terminalLaunch(input, this.shell);
     const cwd = adapter ? adapter.cwd(rec) : rec.cwd;

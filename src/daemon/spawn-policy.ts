@@ -1,6 +1,6 @@
 import { harnessFor, isAgentKind, profileFor, type Effort, type Harness, type Isolation, type NodeRecord, type Profile, type Role } from '../shared/protocol.js';
 import { isSupportedEffort } from '../shared/harness-policy.js';
-import { profileDefaults, type Config } from './config.js';
+import { builtinEffort, profileDefaults, type Config } from './config.js';
 import { roleFor } from './launch.js';
 import type { SpawnRequest } from './manager.js';
 import type { Preset } from './presets.js';
@@ -19,6 +19,9 @@ export function spawnTarget(req: SpawnRequest, parent?: NodeRecord): SpawnReques
 /** A node's model and effort defaults on `harness`: its profile's harness config, then legacy Claude role defaults. */
 export const nodeDefaults = (config: Config, harness: Harness, n: { profile?: Profile; parentId: string | null; role?: Role }) =>
   profileDefaults(config, harness, profileFor(n.profile, n.parentId, n.role), roleFor(n.role, n.parentId));
+/** Whether nodeDefaults' effort is Tiller's built-in default. */
+export const nodeBuiltinEffort = (config: Config, harness: Harness, n: { profile?: Profile; parentId: string | null; role?: Role }) =>
+  builtinEffort(config, harness, profileFor(n.profile, n.parentId, n.role), roleFor(n.role, n.parentId));
 
 export interface SpawnPolicyInput {
   req: SpawnRequest;

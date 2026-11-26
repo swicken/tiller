@@ -344,6 +344,17 @@ export interface UsageReport {
 }
 
 /** A configured Claude account (home config claude.accounts) with its login state. loggedIn null: not checked or unknown. */
+/** One model Claude Code's SDK `initialize` reply lists for an account (value is the alias or ID passed as --model). */
+export interface ClaudeModelInfo { value: string; resolvedModel?: string; displayName?: string; description?: string; supportsEffort?: boolean; supportedEffortLevels?: string[] }
+/** An account's discovered models, keyed in the daemon by account and Claude Code version; error when discovery failed. */
+export interface ClaudeModelList { version?: string; models?: ClaudeModelInfo[]; error?: string; checkedAt: number }
+/** The discovered entry for a --model value: by alias, then by resolved ID, then either without a `[1m]`-style suffix. Undefined model: Claude's default. */
+export function findClaudeModel(list: ClaudeModelList | undefined, model: string | undefined): ClaudeModelInfo | undefined {
+  const models = list?.models ?? [], want = model ?? 'default';
+  const find = (v: string) => models.find((m) => m.value === v) ?? models.find((m) => m.resolvedModel === v);
+  return find(want) ?? find(want.replace(/\[[^\]]*\]$/, ''));
+}
+
 export interface ClaudeAccountView {
   name: string; configDir?: string; projects: string[]; isDefault: boolean;
   loggedIn: boolean | null; email?: string; orgName?: string; loginCommand: string; error?: string;

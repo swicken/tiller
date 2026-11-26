@@ -312,8 +312,17 @@ export function loadConfig(cwd: string | null, home = homeDir()): Config {
 
 /** Profile settings win per field over legacy role settings, which apply to Claude only. */
 export function profileDefaults(config: Config, harness: Harness, profile: Profile, role: Role) {
+  const { model, effort } = resolveDefaults(config, harness, profile, role);
+  return { model, effort };
+}
+
+/** Whether profileDefaults' effort is Tiller's built-in default (SETTINGS_PROFILE_DEFAULTS) rather than configured. */
+export const builtinEffort = (config: Config, harness: Harness, profile: Profile, role: Role): boolean => resolveDefaults(config, harness, profile, role).builtinEffort;
+
+function resolveDefaults(config: Config, harness: Harness, profile: Profile, role: Role) {
   const selected = config.profiles[harness][profile];
   const legacy = harness === 'claude' ? config.roles[role === 'orchestrator' ? 'orchestrator' : 'worker'] : {};
   const fallback = SETTINGS_PROFILE_DEFAULTS[harness][profile];
-  return { model: selected.model ?? legacy.model ?? fallback.model, effort: selected.effort ?? legacy.effort ?? fallback.effort };
+  const configured = selected.effort ?? legacy.effort;
+  return { model: selected.model ?? legacy.model ?? fallback.model, effort: configured ?? fallback.effort, builtinEffort: configured === undefined && fallback.effort !== undefined };
 }

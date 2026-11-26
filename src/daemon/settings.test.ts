@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configEntries, loadConfig, profileDefaults } from './config.js';
 import { NodeManager } from './manager.js';
+import { ClaudeModels } from './claude-models.js';
 import { startServer, type DaemonServer } from './server.js';
 import { claudeAccounts } from './claude-accounts.js';
 import { saveClaudeAccounts, settingsSnapshot, updateSettings } from './settings.js';
@@ -34,12 +35,13 @@ describe('settings persistence', () => {
     for (const s of [snapshot('home'), snapshot()]) {
       expect(s.values).toEqual({});
       expect(s.entries['profiles.claude.orchestrator.model']).toEqual({ value: 'opus', source: 'default' });
-      expect(s.entries['profiles.claude.implementation.model']).toEqual({ value: 'sonnet', source: 'default' });
+      expect(s.entries['profiles.claude.implementation.model']).toEqual({ value: 'opus', source: 'default' });
       expect(s.entries['profiles.claude.explorer.model']).toEqual({ value: 'haiku', source: 'default' });
-      expect(s.entries['profiles.claude.reviewer.effort'].value).toBeUndefined();
+      expect(s.entries['profiles.claude.reviewer.effort']).toEqual({ value: 'high', source: 'default' });
+      expect(s.entries['profiles.claude.mechanical.effort']).toEqual({ value: 'low', source: 'default' });
       expect(s.entries['profiles.codex.implementation.model']).toEqual({ value: 'gpt-6.1-sol', source: 'default' });
       expect(s.entries['profiles.codex.implementation.effort']).toEqual({ value: 'medium', source: 'default' });
-      expect(s.inherited['profiles.claude.implementation.model']).toEqual({ value: 'sonnet', source: 'default' });
+      expect(s.inherited['profiles.claude.implementation.model']).toEqual({ value: 'opus', source: 'default' });
     }
     expect(fs.existsSync(join(home, 'config.json'))).toBe(false);
     expect(fs.existsSync(file())).toBe(false);
@@ -54,7 +56,7 @@ describe('settings persistence', () => {
     expect(saved.entries['profiles.claude.implementation.model']).toEqual({ value: 'haiku', source: file() });
     expect(saved.entries['profiles.claude.explorer.model']).toEqual({ value: 'haiku', source: file() });
     expect(saved.inherited['roles.worker.model']).toEqual({ value: 'sonnet', source: join(home, 'config.json') });
-    expect(profileDefaults(loadConfig(project, home), 'claude', 'implementation', 'worker')).toEqual({ model: 'haiku', effort: undefined });
+    expect(profileDefaults(loadConfig(project, home), 'claude', 'implementation', 'worker')).toEqual({ model: 'haiku', effort: 'medium' });
   });
 
   it('distinguishes explicit, effective, inherited and default values and removes overrides', () => {
@@ -216,6 +218,14 @@ describe('admin HTTP API', () => {
     expect((await request('GET', '?scope=home', undefined, manager.tokenFor(nodeId))).status).toBe(401);
     expect((await request()).status).toBe(200);
   });
+  it('includes the effective account\'s discovered Claude models when the daemon discovers them', async () => {
+    expect((await (await request()).json()).claudeModels).toBeUndefined();
+    const models = [{ value: 'opus', resolvedModel: 'claude-opus-5-5' }];
+    (manager as { claudeModels?: ClaudeModels }).claudeModels = new ClaudeModels(join(home, 'claude-models.json'), '/bin', { version: async () => '1', handshake: async () => ({ version: '1', models }) });
+    expect((await (await request()).json()).claudeModels).toMatchObject({ version: '1', models });
+    expect((await (await request('GET', `?scope=project&nodeId=${nodeId}`)).json()).claudeModels).toMatchObject({ models });
+  });
+
   it('validates scope and node selection and refuses arbitrary paths', async () => {
     for (const query of ['?scope=project', '?scope=bad', '?scope=home&path=/tmp/a']) expect((await request('GET', query)).status).toBe(400);
     expect((await request('GET', '?scope=project&nodeId=missing')).status).toBe(404);

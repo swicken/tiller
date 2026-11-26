@@ -61,8 +61,8 @@ describe('resolveSpawn fields', () => {
     ['config profile, then legacy role effort', {}, { role: undefined, profile: 'implementation', model: 'cfg-impl', effort: 'high' }],
     ['preset over config', { preset: 'p' }, { profile: 'reviewer', model: 'preset-model', effort: 'low' }],
     ['request over preset', { preset: 'p', model: 'req-model', effort: 'max', profile: 'mechanical' }, { profile: 'mechanical', model: 'req-model', effort: 'max' }],
-    ['preset role picks the profile', { preset: 'coordinator' }, { role: 'orchestrator', profile: 'orchestrator', model: 'opus', effort: undefined }],
-    ['root defaults to orchestrator', { parentId: null }, { profile: 'orchestrator', model: 'opus', effort: undefined }],
+    ['preset role picks the profile', { preset: 'coordinator' }, { role: 'orchestrator', profile: 'orchestrator', model: 'opus', effort: 'high' }],
+    ['root defaults to orchestrator', { parentId: null }, { profile: 'orchestrator', model: 'opus', effort: 'high' }],
     ['no legacy roles off Claude', { kind: 'agent', harness: 'codex', byHuman: true }, { profile: 'implementation', model: 'gpt-6.1-sol', effort: 'medium' }],
     ['no profile or defaults for a terminal', { kind: 'terminal' }, { profile: undefined, model: undefined, effort: undefined }],
   ] as const)('%s', (_, req, want) => {
@@ -214,14 +214,14 @@ describe('restartSelection', () => {
     ['what a legacy record\'s preset leaves unset', { preset: 'm' }, { effort: 'high' }],
     ['neither for a legacy record whose preset is gone', { preset: 'gone' }, {}],
     ['the recorded profile\'s config, then legacy role config', { explicit: [], profile: 'explorer' }, { model: 'legacy-model', effort: 'high' }],
-    ['a root\'s orchestrator defaults', { explicit: [], parentId: null }, { model: 'opus', effort: undefined }],
+    ['a root\'s orchestrator defaults', { explicit: [], parentId: null }, { model: 'opus', effort: 'high' }],
   ] as const)('re-resolves %s', (_, over, fresh) => {
     const rec = node({ id: 'n-c', parentId: 'n-p', ...(over as Partial<NodeRecord>) });
     expect(restartSelection(rec, config, (name) => (name === 'm' ? { model: 'preset-model' } : noPreset()))).toEqual({ fresh });
   });
 
   it('does not load the preset of a record with explicit', () => {
-    expect(restartSelection(node({ explicit: [], preset: 'gone' }), config, noPreset)).toEqual({ fresh: { model: 'opus', effort: undefined } });
+    expect(restartSelection(node({ explicit: [], preset: 'gone' }), config, noPreset)).toEqual({ fresh: { model: 'opus', effort: 'high' } });
   });
 
   it('refuses an effort the harness does not support, naming the harness', () => {
