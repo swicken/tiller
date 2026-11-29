@@ -253,9 +253,12 @@ const nodeId = (a: Record<string, unknown>) => either<string>(a, 'nodeId', 'id')
 
 // ---- tools ----
 
-/** humanOnly: refused to agents over /api and not listed to them over MCP. */
-function tool<S extends z.ZodRawShape>(title: string, description: string, shape: S, run: (c: Ctx, a: z.infer<z.ZodObject<S>>) => Promise<Out>, humanOnly = false) {
-  return { title, description, shape, run: run as (c: Ctx, a: never) => Promise<Out>, humanOnly };
+/**
+ * humanOnly: refused to agents over /api and not listed to them over MCP. strict: an unknown argument is refused rather
+ * than dropped, so a misspelt one (spawn's `baseBranch` for `base`) cannot silently fall back to a default.
+ */
+function tool<S extends z.ZodRawShape>(title: string, description: string, shape: S, run: (c: Ctx, a: z.infer<z.ZodObject<S>>) => Promise<Out>, humanOnly = false, strict = false) {
+  return { title, description, schema: strict ? z.object(shape).strict() : z.object(shape), run: run as (c: Ctx, a: never) => Promise<Out>, humanOnly };
 }
 
 const spawned = new Map<string, { args: string; result: unknown; at: number }>();
@@ -309,7 +312,7 @@ isolation "worktree" (agent nodes; a repo with a commit; Claude also needs its o
       const result = w ? { nodeId: view.id, worktree: { path: w.path, branch: w.branch, base: w.base } } : { nodeId: view.id, ...held };
       if (requestId) spawned.set(key, { args, result, at: now });
       return { data: result };
-    }),
+    }, false, true),
 
   send: tool(
     'Send message',
@@ -749,7 +752,7 @@ export function mountMcp(manager: NodeManager, confirm: Ctx['confirm'], focus: C
     if (authenticate(req) !== ctx.caller) return void res.writeHead(401).end();
     try {
       if (t.humanOnly && ctx.caller !== HUMAN) throw new Error(`${name} is only for the human`);
-      const args = z.object(t.shape).parse(raw ? JSON.parse(raw) : {});
+      const args = t.schema.parse(raw ? JSON.parse(raw) : {});
       reply(200, await t.run(ctx, args as never));
     } catch (err) {
       reply(400, { error: err instanceof z.ZodError ? err.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') : (err as Error).message });
@@ -767,7 +770,7 @@ export function mountMcp(manager: NodeManager, confirm: Ctx['confirm'], focus: C
     const mcp = new McpServer({ name: 'tiller', version: '0.0.0' });
     for (const [name, t] of Object.entries(tools)) {
       if (t.humanOnly && caller !== HUMAN) continue;
-      mcp.registerTool(name, { title: t.title, description: t.description, inputSchema: t.shape }, async (args: unknown) => {
+      mcp.registerTool(name, { title: t.title, description: t.description, inputSchema: t.schema }, async (args: unknown) => {
         try {
           if (authenticate(req) !== caller) throw new Error('node credentials have expired');
           const out = await t.run(ctx, args as never);

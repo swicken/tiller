@@ -96,6 +96,19 @@ describe('mcp api', () => {
     await manager.close(id, true);
   });
 
+  it('spawn refuses an unknown argument instead of dropping it, so a misspelt base cannot fall back to the cwd branch', async () => {
+    const before = manager.list().length;
+    const bad = await spawnT('misspelt base', 'human', admin, { baseBranch: 'tl/agora' });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toMatch(/baseBranch/);
+    const client = await connect('human', admin);
+    const r = (await client.callTool({ name: 'spawn', arguments: { kind: 'terminal', title: 'misspelt base', cwd: tmpdir(), baseBranch: 'tl/agora' } })) as { isError?: boolean; content: Array<{ text: string }> };
+    await client.close();
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toMatch(/baseBranch/);
+    expect(manager.list()).toHaveLength(before);
+  });
+
   it('spawn is idempotent per requestId and parents the node to the caller', async () => {
     const a = await spawnT('parent', 'human', admin, { requestId: 'r1' });
     const id = a.body.data.nodeId as string;
