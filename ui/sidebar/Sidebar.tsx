@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { send } from '../conn';
+import { BusPanel } from '../agora/BusPanel';
 import { HistoryPanel } from '../transcript/History';
 import { Icon } from '../controls/icons';
 import { NodeRow } from './NodeRow';
@@ -7,7 +8,7 @@ import { SessionSwitcher } from './SessionSwitcher';
 import { SidebarInspector } from './SidebarInspector';
 import { SidebarResize } from './SidebarResize';
 import { flattenSession, type Row } from './tree';
-import { selectNode, toggleCollapsed, toggleHistory, useStore } from '../store';
+import { selectNode, toggleBus, toggleCollapsed, toggleHistory, useStore } from '../store';
 import { readPref, writePref } from '../prefs';
 
 const DETAILS_KEY = 'tl.sidebarDetails';
@@ -54,6 +55,8 @@ export function Sidebar({ onSettings }: { onSettings: () => void }) {
   const tree = useRef<HTMLDivElement>(null);
   const tabStop = rows.some((r) => r.node.id === selected) ? selected : rows[0]?.node.id;
   const history = useStore((s) => s.historyOpen);
+  const busUp = agora?.available === true;
+  const bus = useStore((s) => s.busOpen) && busUp;
   const panelOpen = useStore((s) => s.panel);
   const revealCard = useStore((s) => s.agoraReveal);
 
@@ -80,7 +83,7 @@ export function Sidebar({ onSettings }: { onSettings: () => void }) {
   return (
     <aside className="sidebar">
       <SessionSwitcher />
-      {history ? <HistoryPanel /> : (
+      {history ? <HistoryPanel /> : bus ? <BusPanel /> : (
         <div className="sidebar-session-body">
           <div className="tree" role="tree" aria-label="Session nodes" tabIndex={rows.length ? -1 : 0} ref={tree} onKeyDown={(e) => onKey(e, rows, selected)}>
             {rows.map((r) => <NodeRow key={r.node.id} row={r} tabStop={r.node.id === tabStop} />)}
@@ -99,6 +102,7 @@ export function Sidebar({ onSettings }: { onSettings: () => void }) {
         <button className={`btn hist${history ? ' on' : ''}`} aria-pressed={history} onClick={toggleHistory} title="History: closed nodes to read, follow up or fork" aria-label="History">
           <Icon name="history" size={14} />History
         </button>
+        {busUp && <button className={`btn${bus ? ' on' : ''}`} aria-pressed={bus} onClick={toggleBus} title="Agora bus: needs, stuck, landed and who is on">Bus</button>}
       </footer>
       <SidebarResize panelOpen={panelOpen} />
     </aside>

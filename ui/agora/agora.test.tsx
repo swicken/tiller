@@ -111,6 +111,16 @@ describe('Agora in the inspector', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('names the lead holder, or hints that the installed agora has no lead command', () => {
+    const html = inspector({ ...up, lead: { supported: true, holder: 'swicken/kay', nodeId: 'k' } });
+    expect(html).toContain('<dt>Lead</dt><dd><span class="inspector-path">swicken/kay</span></dd>');
+    expect(html).not.toContain('agora#427');
+    expect(inspector(up)).not.toContain('Lead');
+    const hint = inspector({ ...up, lead: { supported: false } });
+    expect(hint).toContain('Your agora has no <code>lead</code> command yet (needs SymmakOS/agora#427).');
+    expect(hint).not.toContain('<dt>Lead</dt>');
+  });
+
   it('shows the card only for a node that holds an item', () => {
     expect(inspector(up)).toContain('id="agora-card"');
     expect(inspector(up, { ...holder, agora: { onBus: true, alias: 'swicken/jay', queued: 0 } })).not.toContain('agora-card');

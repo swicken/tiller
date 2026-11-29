@@ -51,6 +51,7 @@ export function SidebarInspector({ node, agora, onClose }: { node: NodeView | nu
   const agent = node && isAgentKind(node.kind);
   const kind = node && statusKind(node);
   const bus = agora?.available && node?.agora ? { ...agora, ...node.agora } : undefined;
+  const lead = agora?.available ? agora.lead : undefined; // the member's lead; node.agora.lead only marks the holder
   const row = (label: string, value: React.ReactNode) => <div className="inspector-fact"><dt>{label}</dt><dd>{value}</dd></div>;
 
   return <section id="sidebar-inspector" ref={root} aria-label="Selected node details" style={{ height }}>
@@ -104,7 +105,9 @@ export function SidebarInspector({ node, agora, onClose }: { node: NodeView | nu
           <dl className="inspector-facts">
             {row('Member', bus.member)}
             {row('Connection', bus.connected ? 'Connected' : <span className="warn">Offline</span>)}
+            {lead?.supported && row('Lead', lead.holder ? <span className="inspector-path">{lead.holder}</span> : 'Nobody holds it')}
           </dl>
+          {lead && !lead.supported && <p className="inspector-empty">Your agora has no <code>lead</code> command yet (needs SymmakOS/agora#427).</p>}
         </>}
         {agent && <><h3>Context</h3><p>{s.contextPct !== undefined ? <CtxBar pct={s.contextPct} /> : 'Not reported'}
           {s.contextTokens !== undefined && s.contextWindow !== undefined && <span className="inspector-tokens">{fmtTokens(s.contextTokens)} / {fmtTokens(s.contextWindow)} tokens</span>}
