@@ -11,7 +11,7 @@ export const SPAWN_FIELDS = {
   preset: z.string().min(1).optional(), after: z.array(id).optional(), afterSuccess: z.array(id).optional(), now: z.boolean().optional(), fork: id.optional(),
   account: z.string().min(1).optional(),
   item: z.string().refine(validItem, ITEM_ERROR).optional()
-    .describe("Agora bus item this worker works on (e.g. \"SymmakOS/agora#424\"); Tiller claims it for the worker's session once that session is on the bus, and releases it when the node is closed. Ignored when Agora is not available."),
+    .describe("Agora bus item this worker works on (e.g. \"SymmakOS/agora#424\"); Tiller claims it for the worker's session once that session is on the bus, and releases it when the node is closed. Claude workers only; ignored when Agora is not available."),
 };
 
 /** `tl spawn`'s kind when `--kind` is omitted: a non-Claude `--harness` means an agent node, anything else stays unset (legacy default). */

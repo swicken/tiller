@@ -78,7 +78,7 @@ const usage = () => `tl: control tiller. With no arguments, start the daemon if 
                                                       --fork starts from a copy of a live or closed node's conversation (cwd: its);
                                                       --base names the branch the worktree forks from and merges into;
                                                       --account picks a Claude account for a root node (human only; children inherit)
-                                                      --item names the Agora bus item the node works on; Tiller claims it for
+                                                      --item names the Agora bus item the Claude node works on; Tiller claims it for
                                                       the node's session and releases it when the node is closed (docs/agora.md)
   tl prompts                                          show the role prompt files and any override for this directory
   tl presets [--cwd P]                                list the spawn presets in effect for a directory and the file each comes from

@@ -40,6 +40,8 @@ function setup({ path = binDir(), nodes = [] as AgoraNodeRef[], config = { enabl
   const monitor = new AgoraMonitor({
     path, config: () => config, nodes: () => nodes, exec, now: () => clock.now, log: (l) => logs.push(l),
     onState: (s) => states.push(s), onNode: (id) => changed.push(id), onClaimFailed: (id, text) => claimFailed.push([id, text]),
+    // As the manager persists it on the node's record.
+    onClaim: (id, outcome) => { const n = nodes.find((x) => x.id === id); if (n) n.claim = outcome; },
   });
   monitor.viewers = () => true;
   return {
@@ -267,6 +269,22 @@ describe('items', () => {
     await t.monitor.poll();
     expect(t.calls('claim')).toHaveLength(1);
     expect(t.claimFailed).toEqual([]);
+    expect(t.monitor['opts'].nodes()[0]!.claim).toBe('claimed');
+  });
+
+  it('does not claim for a node that closed while the poll read the bus', async () => {
+    const nodes = [withItem(node('otter', 'c1'))];
+    const t = setup({ nodes });
+    t.exec.mockImplementationOnce(async () => { nodes.length = 0; return ok(FIXTURE); }); // the close lands during status
+    await t.monitor.poll();
+    expect(t.calls('claim')).toEqual([]);
+  });
+
+  it('skips a node whose claim already ended, as after a daemon restart', async () => {
+    const t = setup({ nodes: [{ ...withItem(node('otter', 'c1')), claim: 'refused' }] });
+    await t.monitor.poll();
+    expect(t.calls('claim')).toEqual([]);
+    expect(t.claimFailed).toEqual([]);
   });
 
   it('does not claim an item the node already holds, or for a node that is not live', async () => {
@@ -371,7 +389,29 @@ describe('items', () => {
     t.results.link = ok('{"url":"javascript:alert(1)"}');
     expect(await t.monitor.card('PROJ-99')).toEqual({ error: 'agora card: no item PROJ-99' });
     t.setCard(card(0));
+    // The failed card and link are remembered for 30 s.
+    expect(await t.monitor.card('PROJ-99')).toEqual({ error: 'agora card: no item PROJ-99' });
+    expect([t.cardCalls(), t.calls('link').length]).toEqual([1, 1]);
+    t.clock.now += 30_000;
     expect(await t.monitor.card('PROJ-99')).toEqual({ card: { item: 'PROJ-99', needs: [] } }); // the javascript: link is dropped
+    expect([t.cardCalls(), t.calls('link').length]).toEqual([2, 2]);
+  });
+
+  it('runs one card and one link read for concurrent requests', async () => {
+    const t = setup();
+    await t.monitor.poll();
+    const [a, b] = await Promise.all([t.monitor.card('PROJ-99'), t.monitor.card('PROJ-99')]);
+    expect(a).toEqual(b);
+    expect(a.card?.link).toBe('https://bus.example/#item:x');
+    expect([t.cardCalls(), t.calls('link').length]).toEqual([1, 1]);
+  });
+
+  it('caches at most 500 items\' cards and links, dropping the oldest', async () => {
+    const t = setup();
+    await t.monitor.poll();
+    for (let i = 0; i <= 500; i++) await t.monitor.card(`PROJ-${i}`);
+    expect([t.monitor['cards'].size, t.monitor['links'].size]).toEqual([500, 500]);
+    expect(t.monitor['cards'].has('PROJ-0')).toBe(false);
   });
 });
 
@@ -381,7 +421,7 @@ describe('scheduling', () => {
     vi.useFakeTimers({ now: NOW });
     let viewers = true;
     const exec = vi.fn(async (_file: string, args: string[]) => (args[0] === 'card' ? card(0) : status));
-    const monitor = new AgoraMonitor({ path: binDir(), config: () => ({ enabled: 'auto', pollSeconds: 5 }), nodes: () => nodes, exec, onState: () => {}, onNode: () => {}, log: () => {} });
+    const monitor = new AgoraMonitor({ path: binDir(), config: () => ({ enabled: 'auto', pollSeconds: 5 }), nodes: () => nodes, exec, onState: () => {}, onNode: () => {}, onClaim: () => {}, log: () => {} });
     monitor.viewers = () => viewers;
     const polls = () => exec.mock.calls.filter(([, args]) => args[0] === 'status').length;
     return { monitor, polls, leave: () => { viewers = false; } };

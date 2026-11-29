@@ -114,7 +114,7 @@ export interface SpawnRequest {
   followup?: ArchivedNode;
   /** A Claude account name (home config claude.accounts); the human's root spawns only. Absent: a child's parent's, else by project. */
   account?: string;
-  /** An Agora work item key (validated by SPAWN_FIELDS) for an agent node; see claimFirst. */
+  /** An Agora work item key (validated by SPAWN_FIELDS) for a Claude agent node; see claimFirst. */
   item?: string;
 }
 
@@ -243,6 +243,7 @@ export class NodeManager extends EventEmitter {
       onState: (state) => this.emit('agora', state),
       onNode: (id) => this.emitNode(id),
       exec: opts.agoraExec,
+      onClaim: (id, outcome) => { if (this.registry.get(id)) this.registry.update(id, { agoraClaim: { outcome, at: Date.now() } }); },
       onClaimFailed: (id, text) => {
         const parentId = this.registry.get(id)?.parentId;
         if (parentId) deliver(this, DAEMON, parentId, text, { fromLabel: `tiller (agora claim for ${id})`, replyTo: null, about: [id] }).catch(logError);
@@ -426,11 +427,12 @@ export class NodeManager extends EventEmitter {
     if (!req.byHuman && req.parentId && this.runtimes.get(req.parentId)?.busy === 'changing harness') throw new Error('parent is changing harness');
     req = spawnTarget(req, req.parentId ? this.registry.get(req.parentId) : undefined);
     const adapter = isAgentKind(req.kind) ? adapterFor(req) : undefined;
-    if (req.item && !adapter) throw new Error('item is for agent nodes');
-    // Kept only while Agora is available. A Claude brief also starts with the node's own claim: Tiller's runs only once the
+    // Codex and Pi sessions cannot be matched on the bus yet, so neither could be claimed for.
+    if (req.item && adapter?.id !== 'claude') throw new Error('item is for Claude agent nodes only: Tiller cannot match Codex or Pi sessions on the Agora bus yet');
+    // Kept only while Agora is available. The brief also starts with the node's own claim: Tiller's runs only once the
     // session is on the bus, and a renewal by the same session is harmless when both run.
     const agoraItem = req.item && this.agora.state.available ? req.item : undefined;
-    if (agoraItem && req.prompt && adapter?.id === 'claude') req = { ...req, prompt: claimFirst(agoraItem) + req.prompt };
+    if (agoraItem && req.prompt) req = { ...req, prompt: claimFirst(agoraItem) + req.prompt };
     const from = req.fork ? await this.forkSource(req) : undefined;
     if (from) req = { ...req, cwd: from.cwd };
     const parentId = req.parentId ?? null, dir = this.projectDir(req);
@@ -791,7 +793,7 @@ export class NodeManager extends EventEmitter {
   }
 
   private agoraRef(n: NodeRecord): AgoraNodeRef {
-    return { id: n.id, sessionId: n.sessionId, previousSessions: n.previousSessions, live: !!this.runtimes.get(n.id)?.session, ...(n.agoraItem ? { item: n.agoraItem } : {}) };
+    return { id: n.id, sessionId: n.sessionId, previousSessions: n.previousSessions, live: !!this.runtimes.get(n.id)?.session, ...(n.agoraItem ? { item: n.agoraItem } : {}), ...(n.agoraClaim ? { claim: n.agoraClaim.outcome } : {}) };
   }
 
   /** Kill the node's process, if any, and forget it, freeing its maxWorking slot; returns the session it had. */

@@ -2,7 +2,7 @@
 // unless the `agora` CLI is on PATH, its daemon answers and it is attached to a team (docs/agora.md).
 import { execFile } from 'node:child_process';
 import { z } from 'zod';
-import type { AgoraCard, AgoraNode, AgoraState } from '../shared/protocol.js';
+import type { AgoraCard, AgoraClaimOutcome, AgoraNode, AgoraState } from '../shared/protocol.js';
 import { executable } from './usage.js';
 import { logError } from './util.js';
 
@@ -53,13 +53,18 @@ export const ITEM_ERROR = 'not an Agora item key: up to 128 letters, digits and 
 export interface ExecResult { stdout: string; stderr: string; error?: Error & { code?: unknown; killed?: boolean } }
 /** `env` is added to the person's environment (agoraEnv). */
 export type Exec = (file: string, args: string[], opts?: { env?: Record<string, string>; timeoutMs?: number }) => Promise<ExecResult>;
-/** What the monitor needs of a node: its harness session ids, whether its process is running, and the item it was spawned for. */
-export interface AgoraNodeRef { id: string; sessionId?: string; previousSessions?: string[]; live: boolean; item?: string }
+/**
+ * What the monitor needs of a node: its harness session ids, whether its process is running, the item it was spawned for
+ * and how Tiller's claim of it ended (NodeRecord.agoraClaim), once it has.
+ */
+export interface AgoraNodeRef { id: string; sessionId?: string; previousSessions?: string[]; live: boolean; item?: string; claim?: AgoraClaimOutcome }
 export interface AgoraConfig { enabled: boolean | 'auto' | 'on' | 'off'; pollSeconds: number }
 
 const TIMEOUT_MS = 3000;
 const RECHECK_MS = 60_000;
 const CARD_TTL_MS = 30_000;
+/** At most this many items' cards, and as many links, are cached; the oldest goes first. */
+const MAX_CACHED_ITEMS = 500;
 /** claim and release write to the team server, so they get longer than a local read. */
 const WRITE_TIMEOUT_MS = 15_000;
 /** How long after Tiller first sees a live node with an item it waits for the node's session to join the bus before giving up the claim. */
@@ -81,6 +86,14 @@ const execAgora = (path: string): Exec => (file, args, opts = {}) => new Promise
   execFile(file, args, { env: { ...agoraEnv(path), ...opts.env }, timeout: opts.timeoutMs ?? TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 4 << 20 },
     (error, stdout, stderr) => resolve({ stdout, stderr, ...(error ? { error } : {}) }));
 });
+
+/** Set `key`, as the newest entry, dropping the oldest past MAX_CACHED_ITEMS. */
+function remember<V>(map: Map<string, V>, key: string, value: V): V {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > MAX_CACHED_ITEMS) map.delete(map.keys().next().value!);
+  return value;
+}
 
 const parseJson = (s: string): unknown => { try { return JSON.parse(s); } catch { return undefined; } };
 const firstLine = (s: string) => s.trim().split('\n')[0]?.slice(0, 200) || undefined;
@@ -163,6 +176,8 @@ function toCard(item: string, c: z.infer<typeof Card>, status: Status | undefine
   };
 }
 
+interface CardRead { needs?: number; card?: AgoraCard; error?: string }
+
 /** What tells a cached card is stale without reading it: the item's channel head and its holder's newest post on it. */
 function cardVersion(status: Status, item: string): string {
   const team = status.team!;
@@ -180,6 +195,8 @@ export interface AgoraOptions {
   onNode: (id: string) => void;
   /** Tiller's claim of a node's item failed (refused, or Agora said why); `text` says so, for the node's parent. */
   onClaimFailed?: (id: string, text: string) => void;
+  /** Tiller's one claim attempt for a node ended this way; persisting it keeps a restarted daemon from claiming again. */
+  onClaim: (id: string, outcome: AgoraClaimOutcome) => void;
   exec?: Exec;
   now?: () => number;
   log?: (line: string) => void;
@@ -191,14 +208,17 @@ export class AgoraMonitor {
   /** Whether a UI client is connected; set by the server. */
   viewers: () => boolean = () => false;
   private nodeFields = new Map<string, AgoraNode>();
-  /** Card reads by item: `needs` is the full open-needs count, `card` the trimmed card (both absent after a failed read). */
-  private cards = new Map<string, { version: string; at: number; needs?: number; card?: AgoraCard }>();
-  /** Each item's `agora link`, kept while the bus state holds. */
-  private links = new Map<string, string>();
+  /** Card reads by item: `needs` is the full open-needs count, `card` the trimmed card; after a failed read, `error` instead. */
+  private cards = new Map<string, CardRead & { version: string; at: number }>();
+  /** Each item's `agora link`: its url, or none for 30 s after a failed read; pruned with the cards and cleared when the bus state changes. */
+  private links = new Map<string, { url?: string; at: number }>();
+  /** `agora card` and `agora link` runs in flight, by item, so concurrent requests share one. */
+  private cardReads = new Map<string, Promise<CardRead>>();
+  private linkReads = new Map<string, Promise<void>>();
   /** The last available status. */
   private status?: Status;
-  /** Per node with an item: when Tiller first saw it live off the bus, or 'done' once it claimed, was refused or gave up. */
-  private claims = new Map<string, number | 'done'>();
+  /** Per node with an item and no claim outcome yet: when Tiller first saw it live off the bus. */
+  private claims = new Map<string, number>();
   private lastPoll?: number;
   private timer?: NodeJS.Timeout;
   private polling?: Promise<void>;
@@ -260,23 +280,29 @@ export class AgoraMonitor {
   /**
    * Claim each live node's item once, for its session, once that session is on the bus: `BUS_SESSION=<session> agora
    * claim -- <item>`. A node already holding it is left alone; one whose session has not joined within CLAIM_WINDOW_MS is
-   * given up. A failed claim is not retried: onClaimFailed tells the node's parent.
+   * given up. A failed claim is not retried: onClaimFailed tells the node's parent. Each outcome goes to onClaim, and a
+   * node with one (`claim`) is skipped.
    */
   private async claimItems(file: string, status: Status, nodes: AgoraNodeRef[], now: number): Promise<void> {
     const ids = new Set(nodes.map((n) => n.id));
     for (const id of this.claims.keys()) if (!ids.has(id)) this.claims.delete(id);
+    const done = (id: string, outcome: AgoraClaimOutcome) => { this.claims.delete(id); this.opts.onClaim(id, outcome); };
     await Promise.all(nodes.map(async (n) => {
-      const seen = this.claims.get(n.id);
-      if (!n.item || !n.live || !n.sessionId || seen === 'done') return;
-      if (!validItem(n.item) || heldBy(status, n, n.item, now)) { this.claims.set(n.id, 'done'); return; }
+      if (!n.item || !n.live || !n.sessionId || n.claim) return;
+      if (!validItem(n.item)) { done(n.id, 'gave-up'); return; }
+      if (heldBy(status, n, n.item, now)) { done(n.id, 'claimed'); return; }
       if (!this.nodeFields.get(n.id)?.onBus) {
+        const seen = this.claims.get(n.id);
         if (seen === undefined) this.claims.set(n.id, now);
-        else if (now - seen >= CLAIM_WINDOW_MS) { this.claims.set(n.id, 'done'); this.log(`agora: ${n.id}'s session did not join the bus; not claiming ${n.item}`); }
+        else if (now - seen >= CLAIM_WINDOW_MS) { done(n.id, 'gave-up'); this.log(`agora: ${n.id}'s session did not join the bus; not claiming ${n.item}`); }
         return;
       }
-      this.claims.set(n.id, 'done');
+      // The node may have closed or exited while this poll read the bus.
+      const current = this.opts.nodes().find((c) => c.id === n.id);
+      if (!current?.live || current.claim || current.sessionId !== n.sessionId) return;
       const r = await this.exec(file, ['claim', '--', n.item], { env: { BUS_SESSION: n.sessionId }, timeoutMs: WRITE_TIMEOUT_MS });
-      if (!r.error) { this.log(`agora: claimed ${n.item} for ${n.id}`); return; }
+      if (!r.error) { done(n.id, 'claimed'); this.log(`agora: claimed ${n.item} for ${n.id}`); return; }
+      done(n.id, 'refused');
       // claim prints "held by <session> until <time>" on stdout when another session holds the item.
       const said = plain(firstLine(r.stdout) ?? firstLine(r.stderr) ?? (r.error.killed ? 'agora claim timed out' : r.error.message), 200);
       this.log(`agora: could not claim ${n.item} for ${n.id}: ${said}`);
@@ -299,28 +325,44 @@ export class AgoraMonitor {
     this.log(r.error ? `agora: could not release ${item} for ${node.id}: ${plain(firstLine(r.stderr) ?? firstLine(r.stdout) ?? r.error.message, 200)}` : `agora: released ${item} for ${node.id}`);
   }
 
-  /** One item's card for a UI client: from the cache while its version holds, with its address from `agora link --json`. */
+  /**
+   * One item's card for a UI client, with its address from `agora link --json`. A read, failed or not, is reused while
+   * the item's version holds and for 30 s; a failed link is not retried for 30 s.
+   */
   async card(item: string): Promise<{ card?: AgoraCard; error?: string }> {
     const file = this.file();
     if (!this.state.available || !file) return { error: UNAVAILABLE };
     if (!validItem(item)) return { error: ITEM_ERROR };
     const now = this.now(), version = this.status ? cardVersion(this.status, item) : '';
-    let cached = this.cards.get(item);
-    const fresh = cached?.card && cached.version === version && now - cached.at < CARD_TTL_MS;
-    const [read, link] = await Promise.all([
-      fresh ? undefined : this.readCard(file, item, this.status),
-      // link takes no "--"; validItem keeps the key from reading as a flag.
-      this.links.has(item) ? undefined : this.exec(file, ['link', '--json', item]),
+    const cached = this.cards.get(item), link = this.links.get(item);
+    const [read] = await Promise.all([
+      cached && cached.version === version && now - cached.at < CARD_TTL_MS ? cached
+        : this.readCard(file, item, this.status).then((r) => remember(this.cards, item, { ...r, version, at: now })),
+      link && (link.url || now - link.at < CARD_TTL_MS) ? undefined : this.readLink(file, item, now),
     ]);
-    if (read) this.cards.set(item, cached = { version, at: now, needs: read.needs, card: read.card });
-    const url = link && !link.error ? Link.safeParse(parseJson(link.stdout)) : undefined;
-    if (url?.success) this.links.set(item, url.data.url);
-    if (!cached?.card) return { error: read?.error ?? 'agora card failed' };
-    const address = this.links.get(item);
-    return { card: { ...cached.card, ...(address ? { link: address } : {}) } };
+    if (!read.card) return { error: read.error ?? 'agora card failed' };
+    const address = this.links.get(item)?.url;
+    return { card: { ...read.card, ...(address ? { link: address } : {}) } };
   }
 
-  private async readCard(file: string, item: string, status: Status | undefined): Promise<{ needs?: number; card?: AgoraCard; error?: string }> {
+  private readLink(file: string, item: string, now: number): Promise<void> {
+    let p = this.linkReads.get(item);
+    // link takes no "--"; validItem keeps the key from reading as a flag.
+    if (!p) this.linkReads.set(item, p = this.exec(file, ['link', '--json', item]).then((r) => {
+      const url = r.error ? undefined : Link.safeParse(parseJson(r.stdout));
+      remember(this.links, item, { at: now, ...(url?.success ? { url: url.data.url } : {}) });
+    }).finally(() => this.linkReads.delete(item)));
+    return p;
+  }
+
+  /** One `agora card` run per item at a time: concurrent callers share it. */
+  private readCard(file: string, item: string, status: Status | undefined): Promise<CardRead> {
+    let p = this.cardReads.get(item);
+    if (!p) this.cardReads.set(item, p = this.execCard(file, item, status).finally(() => this.cardReads.delete(item)));
+    return p;
+  }
+
+  private async execCard(file: string, item: string, status: Status | undefined): Promise<CardRead> {
     // `--` ends the flags, so an item key that starts with "-" is not read as one.
     const r = await this.exec(file, ['card', '--json', '--', item]);
     if (r.error) return { error: plain(firstLine(r.stderr) ?? (r.error.killed ? 'agora card timed out' : r.error.message), 200) };
@@ -346,11 +388,11 @@ export class AgoraMonitor {
     for (const [id, f] of fields) if (f.onBus && f.item && live.has(id)) items.add(f.item);
     // A card no live node holds stays only while it is fresh: a UI client may have asked for it.
     for (const [item, c] of this.cards) if (!items.has(item) && now - c.at >= CARD_TTL_MS) this.cards.delete(item);
+    for (const [item, l] of this.links) if (!this.cards.has(item) && now - l.at >= CARD_TTL_MS) this.links.delete(item);
     await Promise.all([...items].map(async (item) => {
       const version = cardVersion(status, item), cached = this.cards.get(item);
       if (cached && cached.version === version && now - cached.at < CARD_TTL_MS) return;
-      const { needs, card } = await this.readCard(file, item, status);
-      this.cards.set(item, { version, at: now, needs, card }); // a failed read leaves needs out until it is retried
+      remember(this.cards, item, { ...await this.readCard(file, item, status), version, at: now }); // a failed read leaves needs out until it is retried
     }));
     for (const [id, f] of fields) {
       const needs = f.onBus && f.item && live.has(id) ? this.cards.get(f.item)?.needs : undefined;

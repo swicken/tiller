@@ -2,8 +2,9 @@
 export interface BusMessage { sender: string; at: string; ref?: string; text: string }
 
 // Agora's interrupt.Frame (internal/core/interrupt/frame.go): per message a header line, then the text; messages are joined by a
-// blank line. The sender is Go-quoted (%q), so it holds no raw quote or newline and cannot forge a header. The rest of the
-// header line after ")" is advice to the agent, matched loosely so a wording change still parses.
+// blank line. Only the sender is Go-quoted (%q): it holds no raw quote or newline, so it cannot break its own header, but a
+// message body is raw and can imitate a second frame after a blank line. That only splits the display, which is all this is
+// for. The rest of the header line after ")" is advice to the agent, matched loosely so a wording change still parses.
 const HEAD = /(?<=^|\n\n)Message from Agora \(sender: ("(?:[^"\\\n]|\\.)*"), at (\d\d:\d\d:\d\d) UTC(?:, ref ([^)\s]+))?\)[^\n]*\n/g;
 
 const ESCAPES: Record<string, string> = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };

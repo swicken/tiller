@@ -158,6 +158,8 @@ export interface NodeRecord {
   id: string;
   /** The Agora work item this node was spawned for (e.g. "SymmakOS/agora#424"). Tiller claims it for the node's session once that session is on the bus, and releases it on close if the node still holds it. Absent when none was given or Agora is not present. */
   agoraItem?: string;
+  /** How Tiller's one claim of agoraItem ended, and when: 'claimed' (or the node already held it), 'refused' (its parent was told) or 'gave-up' (the session never joined the bus). Once set, Tiller never claims for the node again, across daemon restarts. Absent until then. */
+  agoraClaim?: { outcome: AgoraClaimOutcome; at: number };
   parentId: string | null;
   kind: NodeKind;
   /** Which agent CLI runs the node. Absent on legacy records and terminals; an agent defaults to claude. */
@@ -254,6 +256,9 @@ export interface NodeView extends NodeRecord {
 }
 
 /** Whether Agora (the team bus) is usable from this machine. Every Agora feature in Tiller is off unless `available` is true: the `agora` CLI is on PATH, its daemon answers, and it is attached to a team. */
+/** How Tiller's claim of a node's Agora item ended (NodeRecord.agoraClaim). */
+export type AgoraClaimOutcome = 'claimed' | 'refused' | 'gave-up';
+
 export type AgoraState =
   | { available: false; reason: 'disabled' | 'not-installed' | 'no-daemon' | 'no-team' | 'error'; detail?: string }
   | { available: true; member: string; connected: boolean };

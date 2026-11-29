@@ -30,8 +30,13 @@ function setup(holds: Record<string, string[]> = {}, claim: ExecResult = ok('cla
   };
   const exec = vi.fn(async (_file: string, args: string[], _opts?: { env?: Record<string, string> }) =>
     (args[0] === 'status' ? status() : args[0] === 'claim' ? claim : ok('')));
-  m = new NodeManager({ home: join(home, 'tl'), shell: '/bin/sh', path: `${bin}:/usr/bin:/bin`, agoraExec: exec });
-  return { m, exec, calls: (cmd: string) => exec.mock.calls.filter(([, args]) => args[0] === cmd) };
+  const make = () => new NodeManager({ home: join(home, 'tl'), shell: '/bin/sh', path: `${bin}:/usr/bin:/bin`, agoraExec: exec });
+  m = make();
+  return {
+    m, exec, calls: (cmd: string) => exec.mock.calls.filter(([, args]) => args[0] === cmd),
+    /** Stop the daemon and start a new one on the same home. */
+    async reopen() { await m!.shutdown(); m = make(); return m; },
+  };
 }
 
 it('persists the spawn item and opens a Claude brief with the claim, only while Agora is available', async () => {
@@ -42,7 +47,10 @@ it('persists the spawn item and opens a Claude brief with the claim, only while 
   await t.m.agora.poll();
   const on = await t.m.spawn({ kind: 'claude', title: 'on', cwd: home, prompt: 'go', item: ITEM, byHuman: true });
   expect(t.m.registry.get(on.id)).toMatchObject({ agoraItem: ITEM, prompt: `${claimFirst(ITEM)}go` });
-  await expect(t.m.spawn({ kind: 'terminal', title: 't', cwd: home, item: ITEM, byHuman: true })).rejects.toThrow('item is for agent nodes');
+  await expect(t.m.spawn({ kind: 'terminal', title: 't', cwd: home, item: ITEM, byHuman: true })).rejects.toThrow('item is for Claude agent nodes only');
+  for (const harness of ['codex', 'pi'] as const) {
+    await expect(t.m.spawn({ kind: 'agent', harness, title: harness, cwd: home, item: ITEM, byHuman: true })).rejects.toThrow('item is for Claude agent nodes only');
+  }
 });
 
 it('claims the item for the node\'s session once it is on the bus', async () => {
@@ -81,4 +89,23 @@ it('releases the item when the node is closed while it holds it, but not on rest
   expect(t.calls('release')).toEqual([]);
   await t.m.close(kid.id, true);
   await expect.poll(() => t.calls('release')).toEqual([[expect.anything(), ['release', '--note', 'node closed by Tiller', '--', ITEM], expect.objectContaining({ env: { BUS_SESSION: sid } })]]);
+});
+
+it('claims once across a daemon restart: a claimed or refused node is not claimed or reported again', async () => {
+  const t = setup({}, { stdout: 'held by ben/otter until 16:00\n', stderr: '', error: Object.assign(new Error('exit 1'), { code: 1 }) });
+  await t.m.agora.poll();
+  const parent = await t.m.spawn({ kind: 'claude', title: 'parent', cwd: home, byHuman: true });
+  const kid = await t.m.spawn({ kind: 'claude', title: 'kid', cwd: home, item: ITEM, parentId: parent.id, byHuman: true });
+  await t.m.agora.poll();
+  expect(t.calls('claim')).toHaveLength(1);
+  expect(t.m.registry.get(kid.id)!.agoraClaim).toMatchObject({ outcome: 'refused' });
+  const m2 = await t.reopen();
+  expect(m2.registry.get(kid.id)!.agoraClaim).toMatchObject({ outcome: 'refused' });
+  expect(m2.restart(kid.id)).toEqual({ ok: true }); // live again, and on the bus
+  const log = vi.spyOn(m2, 'logEvent');
+  await m2.agora.poll();
+  await m2.agora.poll();
+  await new Promise((r) => setTimeout(r, 50));
+  expect(t.calls('claim')).toHaveLength(1);
+  expect(log.mock.calls.filter(([id, kind]) => id === parent.id && kind === 'send')).toEqual([]);
 });
