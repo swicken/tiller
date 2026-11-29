@@ -7,6 +7,7 @@ import { HARNESSES, HARNESS_LABELS, PROFILES } from '../../src/shared/protocol';
 import { Modal } from '../controls/Modal';
 import { Select } from '../controls/Select';
 import { ThemeChoice } from './ThemeChoice';
+import { AgoraLauncherChoice } from '../agora/Launcher';
 import { CLAUDE_ACCOUNT_NAME, CLAUDE_ACCOUNT_NAME_RULE, type ClaudeConfigDirCheck } from '../../src/shared/settings';
 import './settings.css';
 
@@ -345,6 +346,7 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
       <button className="settings-close" disabled={busy} onClick={() => leave('close')}>Close</button>
       <p className="settings-inheritance-copy">{scope === 'project' ? 'Repository settings override shared defaults. Unset values inherit from all repositories or built-in defaults.' : 'Shared defaults for all repositories. Individual repositories can override these settings.'}{!nodeId && ' Select a node to edit repository settings.'}</p>
       <ThemeChoice />
+      <AgoraLauncherChoice />
     </header>
     <div className="settings-content" ref={content} aria-busy={busy}>
       {discard && <div className="settings-notice" role="alert"><p>Discard unsaved changes?</p><button className="btn" onClick={() => setDiscard(null)}>Keep editing</button>{' '}<button className="btn danger" onClick={() => { const target = discard; setDiscard(null); setDrafts({}); if (target === 'close') onClose(); else setScope(target); }}>Discard changes</button></div>}

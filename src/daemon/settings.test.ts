@@ -150,7 +150,7 @@ describe('settings persistence', () => {
     expect(() => save({ 'agora.enabled': 'off' })).toThrow('agora settings are home-only');
     const saveHome = (changes: Record<string, unknown>) => updateSettings(manager, { scope: 'home', revision: snapshot('home').revision, changes });
     expect(saveHome({ 'agora.enabled': 'off', 'agora.pollSeconds': 10 }).entries['agora.enabled']).toEqual({ value: 'off', source: join(home, 'config.json') });
-    expect(loadConfig(null, home).agora).toEqual({ enabled: 'off', pollSeconds: 10 });
+    expect(loadConfig(null, home).agora).toEqual({ enabled: 'off', pollSeconds: 10, lead: false });
     expect(() => saveHome({ 'agora.enabled': 'true' })).toThrow();
   });
   it('resolves worktrees through manager.projectDir', () => {

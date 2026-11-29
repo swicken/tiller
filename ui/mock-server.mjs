@@ -9,6 +9,9 @@
 //   TL_MOCK_AGORA=offline keeps the bus but disconnected; TL_MOCK_AGORA=absent sends no Agora state or node fields, as a daemon without Agora.
 //   agoraCard answers after 400 ms: agora#424 (ui polish) has a full card with a web link, tiller#88 (tests) three needs, and
 //   github-intake (tiller) fails to read; offline, every card is "Agora unavailable". ui polish's transcript holds two bus messages.
+//   The bus digest (agoraNow, on connect and agoraNowRefresh) has needs, stuck, landed, moved and who rows, some held by mock nodes.
+//   agoraRoute answers after 600 ms: to a live node, or a new worker under a root; routing tiller#91 fails. Agora's launcher starts as
+//   "other" (Tiller asks before replacing it); "tiller" (kay) holds the lead. TL_MOCK_AGORA=nolead: an agora without the lead command.
 // spawn with isolation "worktree" fakes a worktree; a plain close of a worktree node whose title contains "dirty" is refused, as the daemon would.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -37,7 +40,10 @@ let updateStatus = updateScenario ? {
 } : undefined;
 
 const agoraScenario = process.env.TL_MOCK_AGORA;
-const agora = agoraScenario === 'absent' ? undefined : { available: true, member: 'swicken', connected: agoraScenario !== 'offline' };
+const agora = agoraScenario === 'absent' ? undefined : {
+  available: true, member: 'swicken', connected: agoraScenario !== 'offline', launcher: 'other',
+  lead: agoraScenario === 'nolead' ? { supported: false } : { supported: true, holder: 'swicken/kay', nodeId: 'tl' },
+};
 
 const now = Date.now();
 const accounts = [
@@ -87,12 +93,26 @@ add('sc', null, 'scratch', '/tmp/scratch', 'claude', { ...HAIKU, state: 'done', 
 
 // Agora sessions, set only when the bus is present.
 if (agora) Object.entries({
-  tl: { onBus: true, alias: 'swicken/kay', item: 'github-intake', idle: false, queued: 0 },
+  tl: { onBus: true, alias: 'swicken/kay', item: 'github-intake', idle: false, queued: 0, ...(agora?.lead?.nodeId === 'tl' && { lead: true }) },
   'tl-ui': { onBus: true, alias: 'swicken/jay', item: 'SymmakOS/agora#424', idle: false, queued: 2, needs: 0 },
   'tl-test': { onBus: true, alias: 'swicken/elle', item: 'SymmakOS/tiller#88', idle: true, queued: 0, needs: 3 },
   'tl-d': { onBus: false },
   dc: { onBus: true, alias: 'swicken/dee', idle: true, queued: 1 },
 }).forEach(([id, a]) => { nodes.get(id).agora = a; });
+
+// The bus digest. Its text is teammates' and agents', so some of it looks like markup that must stay plain text.
+const agoraNow = () => ({
+  member: 'swicken', asOf: new Date().toISOString(),
+  needs: [
+    { item: 'SymmakOS/tiller#88', kind: 'need', text: 'Which port should the mock bus use?', by: 'swicken/elle', at: new Date(now - 6 * MIN).toISOString(), node: 'tl-test' },
+    { item: 'SymmakOS/agora#430', kind: 'need', text: 'Review the <b>lead</b> handoff [here](javascript:alert(1))', by: 'amy/bot', at: new Date(now - 40 * MIN).toISOString() },
+  ],
+  stuck: [{ item: 'SymmakOS/tiller#91', kind: 'stuck', text: 'CI flakes on the PTY test; held by a teammate', by: 'amy/rho', at: new Date(now - 3 * 3600_000).toISOString() }],
+  landed: [{ item: 'SymmakOS/agora#424', kind: 'landed', text: 'Card in the inspector', by: 'swicken/jay', at: new Date(now - 20 * MIN).toISOString(), node: 'tl-ui' }],
+  moved: [{ item: 'github-intake', kind: 'moved', text: 'review → agent', by: 'swicken/kay', at: 'yesterday', node: 'tl' }],
+  who: [{ member: 'swicken', sessions: 4, holds: ['github-intake', 'SymmakOS/agora#424', 'SymmakOS/tiller#88'] }, { member: 'amy', sessions: 2, holds: ['SymmakOS/tiller#91'] }],
+  more: { needs: 3, landed: 0, stuck: 0, moved: 5, who: 1 },
+});
 
 // Cards for agoraCard. Card text is teammates' and agents', so some of it looks like markup that must stay plain text.
 const at = (ago) => new Date(now - ago).toISOString();
@@ -270,6 +290,7 @@ wss.on('connection', (ws) => {
       authed = true;
       clients.add(client);
       send({ t: 'snapshot', nodes: [...nodes.values()], dnd, sessionOrder: tabOrder(), ...(agora && { agora }), ...(updateStatus ? { update: updateStatus } : {}) });
+      if (agora?.connected) send({ t: 'agoraNow', now: agoraNow() });
       if (!updateScenario) setTimeout(() => ws.readyState === 1 && send({ t: 'confirm', confirmId: 'c1', text: 'ui polish wants to close node "shell".\nIt has been idle for 40 minutes.' }), 15_000);
       return;
     }
@@ -342,6 +363,28 @@ wss.on('connection', (ws) => {
         setTimeout(() => ws.readyState === 1 && send({ t: 'agoraCard', item: m.item, ...reply }), 400);
         break;
       }
+      case 'agoraNowRefresh': if (agora?.connected) setTimeout(() => ws.readyState === 1 && send({ t: 'agoraNow', now: agoraNow() }), 300); break;
+      case 'agoraRoute': {
+        if (!agora) break;
+        let reply;
+        if (!agora.connected) reply = { ok: false, error: 'Agora unavailable: the bus is offline' };
+        else if (m.item === 'SymmakOS/tiller#91') reply = { ok: false, error: 'agora: SymmakOS/tiller#91 is held by amy/rho' };
+        else if (m.nodeId && nodes.get(m.nodeId)) reply = { ok: true, nodeId: m.nodeId };
+        else if (m.spawnUnder && nodes.get(m.spawnUnder)) {
+          const id = `n${nodes.size + 1}${Date.now() % 1000}`;
+          add(id, m.spawnUnder, `route ${m.item.slice(m.item.lastIndexOf('/') + 1)}`, nodes.get(m.spawnUnder).cwd, 'claude', { ...SONNET, activity: m.note ?? `Agora item ${m.item}` });
+          broadcast({ t: 'node', node: nodes.get(id) });
+          reply = { ok: true, nodeId: id };
+        } else reply = { ok: false, error: 'no such node' };
+        console.log(`agoraRoute ${m.item} → ${m.nodeId ?? `new under ${m.spawnUnder}`}${m.note ? `: ${m.note}` : ''}`);
+        setTimeout(() => ws.readyState === 1 && send({ t: 'agoraRouted', item: m.item, ...reply }), 600);
+        break;
+      }
+      case 'agoraLauncher':
+        if (!agora) break;
+        agora.launcher = m.enable ? 'tiller' : 'other';
+        setTimeout(() => { if (ws.readyState === 1) send({ t: 'agoraLauncherSet', ok: true, launcher: agora.launcher }); broadcast({ t: 'agora', state: agora }); }, 500);
+        break;
       case 'transcript': send({ t: 'transcript', id: m.id, ...(m.sessionId && { sessionId: m.sessionId }), ...transcriptFor(m.id, m.sessionId) }); break;
       case 'conversations': send({ t: 'conversations', id: m.id, ...conversationsFor(m.id) }); break;
       case 'conversation': send({ t: 'conversation', id: m.id, ...(m.with && { with: m.with }), ...conversationFor(m.id, m.with) }); break;

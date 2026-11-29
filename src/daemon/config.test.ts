@@ -36,7 +36,7 @@ describe('loadConfig', () => {
       daemon: { resumeOnStart: true, resumeMaxAgeDays: 7, sessionsKeepDays: 14, digestAfterMinutes: 30, maxLiveNodes: 20, maxWorking: 4 },
       limits: { maxDepth: 3, maxChildren: 2, stallMinutes: 2, maxMessagesPer10Min: 20 },
       notifications: { kinds: { needsYou: 'sound', errored: 'silent', done: 'silent', exited: 'silent', approval: 'sound' }, treeDoneSummary: true, quietHours: '22:00-07:00' },
-      agora: { enabled: 'auto', pollSeconds: 5 },
+      agora: { enabled: 'auto', pollSeconds: 5, lead: false },
     });
     const sources = Object.fromEntries(Object.entries(configEntries(cwd, homeDir)).map(([k, e]) => [k, e.source]));
     expect(sources).toEqual({
@@ -50,7 +50,7 @@ describe('loadConfig', () => {
       'notifications.kinds.needsYou': 'default', 'notifications.kinds.done': proj, 'notifications.kinds.errored': 'default', 'notifications.kinds.exited': home, 'notifications.kinds.approval': 'default',
       'notifications.treeDoneSummary': 'default', 'notifications.quietHours': home,
       'limits.maxDepth': 'default', 'limits.maxChildren': proj, 'limits.stallMinutes': home, 'limits.maxMessagesPer10Min': 'default',
-      'agora.enabled': 'default', 'agora.pollSeconds': 'default',
+      'agora.enabled': 'default', 'agora.pollSeconds': 'default', 'agora.lead': 'default',
     });
     expect(configEntries(cwd, homeDir)['gate.timeoutMinutes']).toEqual({ value: 10, source: 'default' });
   });

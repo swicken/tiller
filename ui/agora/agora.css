@@ -20,3 +20,38 @@
 .agora-plan li.done .inspector-text { color: var(--dim); text-decoration: line-through; }
 .agora-needs li { display: flex; flex-direction: column; gap: 1px; padding: 4px 0 4px 8px; border-left: 2px solid var(--needs); margin-bottom: 4px; }
 .agora-by { display: block; color: var(--dim); font-size: 11px; }
+
+/* Lead marker on the row of the node holding the member's lead. */
+.count.agora-lead { color: var(--accent); }
+
+/* Bus panel: the bus digest in place of the tree. */
+.bus { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.bus-bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.bus-bar h2 { flex: 1; margin: 0; font-size: 13px; }
+.bus-list { flex: 1; overflow: auto; padding: 4px 0 8px; font-size: 12px; }
+.bus-list section { padding: 0 10px; }
+.bus-list h3 { margin: 10px 0 4px; font-size: 11px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: 0.04em; }
+.bus-list ul { margin: 0; padding: 0; list-style: none; }
+.bus-row { margin-bottom: 2px; }
+.bus-main { display: flex; flex-direction: column; gap: 1px; width: 100%; padding: 4px 6px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.bus-main:hover { background: var(--hover); }
+.bus-main:focus-visible, .bus-route:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.bus-l1 { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.bus-item { font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bus-l1 .agora-by { margin-left: auto; flex: none; }
+.bus-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bus-who { padding: 4px 6px; display: flex; flex-direction: column; gap: 1px; }
+.bus-route { display: block; margin: 0 6px 4px auto; padding: 1px 6px; font-size: 11px; }
+.bus-more, .bus-status { margin: 2px 6px; color: var(--dim); font-size: 11px; }
+.bus-status.warn { color: var(--needs); }
+.bus-route-form { display: grid; gap: 6px; margin: 4px 6px 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.bus-route-form label { display: grid; gap: 2px; color: var(--dim); font-size: 11px; }
+.bus-route-form input { padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--fg); font: inherit; }
+.bus-route-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.bus-row .agora-card { margin: 4px 6px 8px; }
+
+/* Launcher toggle in the settings header. */
+.agora-launcher { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 14px; }
+.agora-launcher small { color: var(--dim); font-size: 13px; }
+.agora-launcher small.warn { color: var(--needs); }
+.agora-launcher-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; }

@@ -80,6 +80,8 @@ const usage = () => `tl: control tiller. With no arguments, start the daemon if 
                                                       --account picks a Claude account for a root node (human only; children inherit)
                                                       --item names the Agora bus item the Claude node works on; Tiller claims it for
                                                       the node's session and releases it when the node is closed (docs/agora.md)
+  tl agora-launch [--] <dir> <prompt>                 start a root Claude node in dir on prompt and return at once; Agora runs
+                                                      it as its launcher once Tiller is made the launcher (docs/agora.md)
   tl prompts                                          show the role prompt files and any override for this directory
   tl presets [--cwd P]                                list the spawn presets in effect for a directory and the file each comes from
   tl trust [--cwd P] | untrust [--cwd P]             allow or revoke repo setup/teardown and completion-gate commands (human only)
@@ -113,7 +115,8 @@ function daemonConflict(env: NodeJS.ProcessEnv): string | undefined {
     + '(and the inherited TL_PORT) to act as the human on the other.';
 }
 
-async function call(tool: string, args: Record<string, unknown>, print = true, soft = false): Promise<{ text?: string; data?: any; error?: string }> {
+/** `onReply` runs as soon as the daemon answers, before its body is read. */
+async function call(tool: string, args: Record<string, unknown>, print = true, soft = false, onReply?: () => void): Promise<{ text?: string; data?: any; error?: string }> {
   const env = process.env;
   const node = env.TL_NODE_ID && env.TL_TOKEN_FILE;
   const conflict = node && daemonConflict(env);
@@ -127,6 +130,7 @@ async function call(tool: string, args: Record<string, unknown>, print = true, s
     headers: { Authorization: `Bearer ${token}`, 'X-TL-Node': node ? env.TL_NODE_ID! : 'human', 'Content-Type': 'application/json' },
     body: JSON.stringify(args),
   }).catch((e: Error) => fail(`cannot reach daemon at ${endpoint}: ${e.message}`));
+  onReply?.();
   if (res.status === 401) return fail('unauthorized: bad token, or the node no longer exists');
   const body = (await res.json().catch(() => ({}))) as { text?: string; data?: any; error?: string };
   if (!res.ok) return soft ? { error: body.error ?? `HTTP ${res.status}` } : fail(body.error ?? `HTTP ${res.status}`);
@@ -190,6 +194,16 @@ switch (cmd) {
     console.log(`started ${pos.join(' ')} (${data.nodeId})`);
     await call('select', { nodeId: data.nodeId }, false);
     if (existsSync(APP)) openApp(daemonPort(), data.nodeId);
+    break;
+  }
+  case 'agora-launch': {
+    // Agora kills a launch that takes over 30 s and reports it failed, so give up well before that. The daemon answers
+    // once the node is spawned, so from then on the launch has succeeded whatever the timer does.
+    if (pos.length !== 2 || !pos[0] || !pos[1]) fail('usage: tl agora-launch [--] <dir> <prompt>');
+    const timer = setTimeout(() => fail('tl agora-launch: the daemon did not answer within 20 s'), 20_000).unref();
+    const prompt = pos[1]!, title = prompt.split('\n')[0]!.trim().slice(0, 60) || 'agora';
+    const { data } = await call('spawn', { kind: 'claude', title, cwd: resolve(pos[0]!), prompt, agoraLaunch: true }, false, false, () => clearTimeout(timer));
+    console.log(`started ${title} (${data.nodeId})`);
     break;
   }
   case 'prompts':

@@ -72,5 +72,5 @@ export const SETTINGS_FIELDS: SettingsField[] = [
   ...['needsYou', 'done', 'errored', 'exited', 'approval'].map(k => field(`notifications.kinds.${k}`, 'select', { options: ['banner', 'sound', 'silent'] })),
   field('notifications.treeDoneSummary', 'boolean'), field('notifications.quietHours', 'text'),
   ...['maxDepth', 'maxChildren', 'stallMinutes', 'maxMessagesPer10Min'].map(k => field(`limits.${k}`, 'number', { min: 0, integer: k !== 'stallMinutes' })),
-  field('agora.enabled', 'select', { options: ['auto', 'on', 'off'] }), field('agora.pollSeconds', 'number', { min: 0 }),
+  field('agora.enabled', 'select', { options: ['auto', 'on', 'off'] }), field('agora.pollSeconds', 'number', { min: 0 }), field('agora.lead', 'boolean'),
 ];

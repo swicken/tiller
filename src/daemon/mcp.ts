@@ -284,10 +284,12 @@ isolation "worktree" (agent nodes; a repo with a commit; Claude also needs its o
 \`requestId\`: a retry with the same one returns the original node (replayed: true); reusing it with different arguments is an error.
 \`after\`/\`afterSuccess\` (ids in your scope): the node starts armed, with no process, and launches once each \`after\` node finishes a turn begun after this spawn (or exits) and each \`afterSuccess\` node reports succeeded (gate passed, if configured). A failed report blocks it and you get a message; close it to drop it. With daemon.maxWorking agents working it is queued and launched in creation order. The reply then has state "armed" or "queued" and what it waits on.
 \`fork\` (Claude nodes only) starts from a copy of another node's conversation, then \`prompt\`: a node in your scope or a closed node of your tree (see history); \`cwd\` defaults to its.`,
-    { ...SPAWN_FIELDS, kind: SPAWN_FIELDS.kind.optional(), cwd: SPAWN_FIELDS.cwd.optional(), permissionMode: z.enum(PERMISSION_MODES).optional(), requestId: z.string().optional() },
+    { ...SPAWN_FIELDS, kind: SPAWN_FIELDS.kind.optional(), cwd: SPAWN_FIELDS.cwd.optional(), permissionMode: z.enum(PERMISSION_MODES).optional(), requestId: z.string().optional(),
+      agoraLaunch: z.boolean().optional().describe('Human only: set by `tl agora-launch`, Agora\'s launcher.') },
     async (c, { requestId, cwd, kind, ...rest }) => {
       if (rest.now && c.caller !== HUMAN) throw new Error('refused: only the human may bypass daemon.maxWorking with now');
       if (rest.account !== undefined && c.caller !== HUMAN) throw new Error('refused: only the human may choose a Claude account; a node you spawn runs in yours');
+      if (rest.agoraLaunch !== undefined && c.caller !== HUMAN) throw new Error('refused: agoraLaunch is for tl agora-launch');
       // Defaults: the caller's own harness and directory, so a worker in a worktree gets children (and their worktrees' base) from its branch.
       const me = c.caller === HUMAN ? undefined : c.manager.view(c.caller);
       const req = { ...rest, kind: kind ?? spawnKind(undefined, rest.harness) ?? (me?.kind === 'agent' && me.harness && me.harness !== 'claude' ? 'agent' : 'claude') };
