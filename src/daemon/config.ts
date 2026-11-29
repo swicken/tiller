@@ -138,7 +138,7 @@ export const ConfigFile = z.object({
   }).strict().optional(),
   /**
    * Home file only. Agora, the team bus (docs/agora.md). enabled: "auto" (or "on", true) uses it when the `agora` CLI is on
-   * PATH; "off" (or false) never runs it. Settings saves the words; JSON booleans keep working. pollSeconds: how often `agora status` is read while it is available and a UI client is connected or a node is live. lead: the first live root Claude node takes the member's lead (`agora lead`).
+   * PATH; "off" (or false) never runs it. Settings saves the words; JSON booleans keep working. pollSeconds: how often `agora status` is read while it is available and a UI client is connected or a node is live. lead: the first live orchestrator (a root Claude node with role orchestrator, not started by `tl agora-launch`) takes the member's lead (`agora lead`).
    */
   agora: z.object({
     enabled: z.union([z.enum(['auto', 'on', 'off']), z.boolean()]).optional(),

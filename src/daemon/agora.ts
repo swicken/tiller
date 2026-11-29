@@ -1,10 +1,10 @@
 // Agora, the team bus: the only module that knows about it. It is optional, so everything here stays quiet and cheap
 // unless the `agora` CLI is on PATH, its daemon answers and it is attached to a team (docs/agora.md).
 import { execFile } from 'node:child_process';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
 import type { AgoraCard, AgoraClaimOutcome, AgoraLauncher, AgoraLead, AgoraNode, AgoraNow, AgoraNowRow, AgoraState } from '../shared/protocol.js';
-import { disableLauncher, enableLauncher, launchDir, readLauncher } from './agora-launcher.js';
+import { disableLauncher, enableLauncher, launchDir, readLauncher, socketDir, type LaunchPaths } from './agora-launcher.js';
 import { executable } from './usage.js';
 import { logError } from './util.js';
 
@@ -70,10 +70,13 @@ export type Exec = (file: string, args: string[], opts?: { env?: Record<string, 
  * What the monitor needs of a node: its harness session ids, whether its process is running, the item it was spawned for
  * and how Tiller's claim of it ended (NodeRecord.agoraClaim), once it has.
  */
-export interface AgoraNodeRef { id: string; sessionId?: string; previousSessions?: string[]; live: boolean; item?: string; claim?: AgoraClaimOutcome; /** A root Claude agent node: one may take the lead. */ root?: boolean }
+export interface AgoraNodeRef { id: string; sessionId?: string; previousSessions?: string[]; live: boolean; item?: string; claim?: AgoraClaimOutcome; /** May take the lead: a root Claude orchestrator not started by `tl agora-launch` (NodeManager.agoraRef). */ orchestrator?: boolean }
 export interface AgoraConfig { enabled: boolean | 'auto' | 'on' | 'off'; pollSeconds: number; lead?: boolean }
-/** Tiller's one `agora lead` attempt for a node's session, persisted so a restarted daemon neither takes it again nor retries a refusal. */
-interface LeadRecord { nodeId: string; sessionId: string; outcome: 'taken' | 'refused'; holder?: string; at: number }
+/**
+ * Tiller's `agora lead` attempt for a node's session, persisted so a restarted daemon neither takes it again nor retries a
+ * refusal. `failed` (the server could not answer: an old server, no sign-in, a timeout) is retried after LEAD_RETRY_MS.
+ */
+interface LeadRecord { nodeId: string; sessionId: string; outcome: 'taken' | 'refused' | 'failed'; holder?: string; at: number }
 
 const TIMEOUT_MS = 3000;
 const RECHECK_MS = 60_000;
@@ -96,6 +99,10 @@ const UNKNOWN_FLAG = /flag provided but not defined|unknown (shorthand )?flag|un
 const NO_TEAM = /no team configured/i;
 /** `agora lead` when another session holds the lead. */
 const LEAD_HELD = /^the lead is (\S+) until/;
+/** A failed `agora lead` (not a refusal) is tried again after this long. */
+export const LEAD_RETRY_MS = 2 * 60_000;
+/** Whether the installed agora has `lead` is asked again after this long, or as soon as the agora binary changes. */
+export const LEAD_RECHECK_MS = 10 * 60_000;
 
 /** The daemon's environment for agora, without the variables that would make it act as one agent session: it must use the person's socket. */
 export function agoraEnv(path: string, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -237,8 +244,8 @@ export interface AgoraOptions {
   onNow?: (now: AgoraNow) => void;
   /** Where the lead attempt is persisted (LeadRecord); without it, it is kept in memory only. */
   leadFile?: string;
-  /** Agora's daemon directory, holding launch.json (default: launchDir()). */
-  launchDir?: string;
+  /** Where launch.json, its backup and Tiller's record of the replaced command live (default: launchDir() and socketDir(), no record). */
+  launch?: () => LaunchPaths;
   /** The launch command enableLauncher writes (tillerCommand). */
   launchCommand?: string[];
   exec?: Exec;
@@ -267,8 +274,10 @@ export class AgoraMonitor {
   private digest?: AgoraNow;
   private lastNow?: number;
   private nowError?: string;
-  /** Whether the installed agora has `lead`; asked once per availability. */
-  private leadSupported?: boolean;
+  /** The digest read in flight, so a refresh and a poll share one `agora now`; resolves to whether onNow was told. */
+  private nowRead?: Promise<boolean>;
+  /** Whether the installed agora has `lead`: asked once per availability, again after LEAD_RECHECK_MS or when the binary changes (`key`). */
+  private leadCheck?: { supported: boolean; at: number; key: string };
   private leadRecord?: LeadRecord;
   private lastPoll?: number;
   private timer?: NodeJS.Timeout;
@@ -320,7 +329,7 @@ export class AgoraMonitor {
     const fields = status ? joinNodes(status, nodes, now) : new Map<string, AgoraNode>();
     if (state.available && file) {
       const lead = await this.leadStep(file, nodes, fields);
-      state = { ...state, launcher: this.launcher(), ...(lead ? { lead } : {}) };
+      state = { ...state, ...this.launcher(), ...(lead ? { lead } : {}) };
     }
     this.setState(state);
     this.status = status;
@@ -328,16 +337,23 @@ export class AgoraMonitor {
     else { this.cards.clear(); this.links.clear(); }
     this.setNodes(fields);
     if (status && file) await this.claimItems(file, status, nodes, now);
-    if (status && file && this.viewers() && (this.lastNow === undefined || now - this.lastNow >= NOW_MS)) await this.readNow(file);
+    if (status && file && this.viewers() && (this.lastNow === undefined || now - this.lastNow >= NOW_MS)) await this.sharedNow(file);
   }
 
-  private launcher(): AgoraLauncher { return readLauncher(this.opts.launchDir ?? launchDir()); }
+  private paths(): LaunchPaths { return this.opts.launch?.() ?? { dir: launchDir(), old: socketDir() }; }
+
+  /** The launcher fields of the bus state: whose it is, and for Tiller's, the command it holds and whether its tl is gone. */
+  private launcher(): { launcher: AgoraLauncher; launcherCommand?: string[]; launcherMissing?: true } {
+    const { launcher, command } = readLauncher(this.paths());
+    return { launcher, ...(command ? { launcherCommand: command, ...(existsSync(command[3]!) ? {} : { launcherMissing: true as const }) } : {}) };
+  }
 
   /**
    * Read the digest, `agora now --json`, as the person. Never with `--seen`: only the person reading it marks it seen.
-   * onNow hears of it only when it changed (asOf aside). A failed read keeps the last digest and is logged once.
+   * onNow hears of it only when it changed (asOf aside); returns whether it did. A failed read keeps the last digest and
+   * is logged once.
    */
-  private async readNow(file: string): Promise<void> {
+  private async readNow(file: string): Promise<boolean> {
     this.lastNow = this.now();
     const r = await this.exec(file, ['now', '--json']);
     const parsed = r.error ? undefined : Now.safeParse(parseJson(r.stdout));
@@ -345,28 +361,32 @@ export class AgoraMonitor {
       const error = r.error ? plain(firstLine(r.stderr) ?? (r.error.killed ? 'agora now timed out' : r.error.message), 200) : 'unexpected agora now output';
       if (error !== this.nowError) this.log(`agora: could not read the digest: ${error}`);
       this.nowError = error;
-      return;
+      return false;
     }
     this.nowError = undefined;
     const live = new Set(this.opts.nodes().filter((n) => n.live).map((n) => n.id)), holders = new Map<string, string>();
     for (const [id, f] of this.nodeFields) if (f.onBus && f.item && live.has(id) && !holders.has(f.item)) holders.set(f.item, id);
     const next = toNow(parsed.data, holders), prev = this.digest;
     this.digest = next;
-    if (!prev || JSON.stringify({ ...prev, asOf: '' }) !== JSON.stringify({ ...next, asOf: '' })) this.opts.onNow?.(next);
+    if (prev && JSON.stringify({ ...prev, asOf: '' }) === JSON.stringify({ ...next, asOf: '' })) return false;
+    this.opts.onNow?.(next);
+    return true;
   }
 
-  /** The last digest's text for `item`: its need, else its first row elsewhere; undefined when the digest has none. */
-  needText(item: string): string | undefined {
-    const d = this.digest;
-    return d && [...d.needs, ...d.stuck, ...d.moved, ...d.landed].find((r) => r.item === item)?.text;
+  /** readNow, shared with any read already in flight. */
+  private sharedNow(file: string): Promise<boolean> {
+    return this.nowRead ??= this.readNow(file).finally(() => { this.nowRead = undefined; });
   }
 
-  /** A UI client asked for the digest: read it now. Undefined while Agora is unavailable or disabled, or before a read succeeds. */
+  /**
+   * A UI client asked for the digest: read it now, sharing a read in flight. Returns the digest for that client only
+   * when onNow did not just send it to everyone; undefined too while Agora is unavailable or disabled, or before a read
+   * succeeds.
+   */
   async refreshNow(): Promise<AgoraNow | undefined> {
     const file = this.file();
     if (!this.state.available || !file) return undefined;
-    await this.readNow(file);
-    return this.digest;
+    return await this.sharedNow(file) ? undefined : this.digest;
   }
 
   /**
@@ -375,16 +395,19 @@ export class AgoraMonitor {
    */
   setLauncher(enable: boolean): { ok: boolean; launcher?: AgoraLauncher; error?: string } {
     if (!this.state.available || !this.file()) return { ok: false, error: UNAVAILABLE };
-    const dir = this.opts.launchDir ?? launchDir();
+    const paths = this.paths();
     try {
-      if (!enable) disableLauncher(dir);
-      else if (this.opts.launchCommand) enableLauncher(dir, this.opts.launchCommand);
+      if (!enable) disableLauncher(paths);
+      else if (this.opts.launchCommand) enableLauncher(paths, this.opts.launchCommand);
       else throw new Error('no launch command');
-    } catch (e) { return { ok: false, launcher: this.launcher(), error: (e as Error).message }; }
-    const launcher = this.launcher();
-    this.log(`agora: launcher is ${launcher} (${dir}); Agora reads it when its daemon starts`);
-    if (this.state.available) this.setState({ ...this.state, launcher });
-    return { ok: true, launcher };
+    } catch (e) { return { ok: false, launcher: this.launcher().launcher, error: (e as Error).message }; }
+    const fields = this.launcher();
+    this.log(`agora: launcher is ${fields.launcher} (${paths.dir}); Agora reads it when its daemon restarts`);
+    if (this.state.available) {
+      const { launcher: _l, launcherCommand: _c, launcherMissing: _m, ...rest } = this.state;
+      this.setState({ ...rest, ...fields });
+    }
+    return { ok: true, launcher: fields.launcher };
   }
 
   private saveLead(rec: LeadRecord | undefined): undefined | LeadRecord {
@@ -398,33 +421,48 @@ export class AgoraMonitor {
   }
 
   /**
-   * With `agora.lead` on: the member's lead (ADR 0033). The first live root Claude node on the bus runs `agora lead` once
-   * for its session; the attempt is persisted, so it is neither repeated after a restart nor retried after a refusal. A
-   * node whose session changed (restart, handoff) gives up its lead and takes it again with the new session on a later
-   * poll. Marks the lead node's fields; returns the state's `lead`, or undefined when the flag is off.
+   * With `agora.lead` on: the member's lead (ADR 0033). The first live orchestrator node on the bus (AgoraNodeRef.orchestrator)
+   * runs `agora lead` once for its session; the attempt is persisted, so it is neither repeated after a restart nor
+   * retried after a refusal. A failure that is not a refusal is retried after LEAD_RETRY_MS. The lead is given back when
+   * the node's session changes (restart, handoff; it takes it again with the new one on a later poll), when its process
+   * exits without a close, and when `agora.lead` turns off. Marks the lead node's fields; returns the state's `lead`, or
+   * undefined when the flag is off.
    */
   private async leadStep(file: string, nodes: AgoraNodeRef[], fields: Map<string, AgoraNode>): Promise<AgoraLead | undefined> {
-    if (!this.opts.config().lead) return undefined;
-    if (this.leadSupported === undefined) {
-      const r = await this.exec(file, ['lead', '--who']);
-      this.leadSupported = !(r.error && UNKNOWN_FLAG.test(`${r.stderr}\n${r.stdout}`));
-      if (!this.leadSupported) this.log('agora: this agora has no lead command');
-    }
-    if (!this.leadSupported) return { supported: false };
     let rec = this.leadRecord;
+    if (!this.opts.config().lead) {
+      if (rec?.outcome === 'taken') await this.leadRelease(file, rec);
+      if (rec) this.saveLead(undefined);
+      return undefined;
+    }
+    if (!await this.hasLead(file)) return { supported: false };
     const holder = rec && nodes.find((n) => n.id === rec!.nodeId);
     if (rec && !holder) rec = this.saveLead(undefined); // closed while the daemon was down; its session ended with it
-    else if (rec && holder!.sessionId !== rec.sessionId) {
+    else if (rec && (holder!.sessionId !== rec.sessionId || !holder!.live)) {
       if (rec.outcome === 'taken') await this.leadRelease(file, rec);
       rec = this.saveLead(undefined);
     }
+    if (rec?.outcome === 'failed' && this.now() - rec.at >= LEAD_RETRY_MS) rec = undefined;
     if (!rec) {
-      const c = nodes.find((n) => n.root && n.live && n.sessionId && fields.get(n.id)?.onBus);
+      const c = nodes.find((n) => n.orchestrator && n.live && n.sessionId && fields.get(n.id)?.onBus);
       if (c) rec = await this.takeLead(file, c, fields);
     }
     const f = rec?.outcome === 'taken' ? fields.get(rec.nodeId) : undefined;
     if (f?.onBus) fields.set(rec!.nodeId, { ...f, lead: true });
     return { supported: true, ...(rec?.holder ? { holder: rec.holder } : {}), ...(rec?.outcome === 'taken' ? { nodeId: rec.nodeId } : {}) };
+  }
+
+  /** Whether the installed agora has `lead` (`agora lead --who`), asked again after LEAD_RECHECK_MS or once the agora binary changes. */
+  private async hasLead(file: string): Promise<boolean> {
+    let key = file;
+    try { key += `@${statSync(file).mtimeMs}`; } catch { /* gone: the run below says so */ }
+    const prev = this.leadCheck;
+    if (prev?.key === key && this.now() - prev.at < LEAD_RECHECK_MS) return prev.supported;
+    const r = await this.exec(file, ['lead', '--who']);
+    const supported = !(r.error && UNKNOWN_FLAG.test(`${r.stderr}\n${r.stdout}`));
+    if (!supported && prev?.supported !== false) this.log('agora: this agora has no lead command');
+    this.leadCheck = { supported, at: this.now(), key };
+    return supported;
   }
 
   private async takeLead(file: string, node: AgoraNodeRef, fields: Map<string, AgoraNode>): Promise<LeadRecord> {
@@ -435,9 +473,11 @@ export class AgoraMonitor {
       this.log(`agora: ${node.id} is the lead`);
       return this.saveLead({ ...base, outcome: 'taken', ...(f?.onBus ? { holder: f.alias } : {}) })!;
     }
+    // Another session holding the lead is an answer; anything else (an old server, no sign-in, a timeout) may pass.
     const held = LEAD_HELD.exec(r.stdout.trim());
-    this.log(`agora: ${node.id} could not take the lead: ${plain(firstLine(r.stdout) ?? firstLine(r.stderr) ?? r.error.message, 200)}; not retrying`);
-    return this.saveLead({ ...base, outcome: 'refused', ...(held ? { holder: plain(held[1]!, 128) } : {}) })!;
+    const said = plain(firstLine(r.stdout) ?? firstLine(r.stderr) ?? (r.error.killed ? 'agora lead timed out' : r.error.message), 200);
+    this.log(`agora: ${node.id} could not take the lead: ${said}; ${held ? 'not retrying' : `retrying in ${LEAD_RETRY_MS / 60_000} min`}`);
+    return this.saveLead({ ...base, outcome: held ? 'refused' : 'failed', ...(held ? { holder: plain(held[1]!, 128) } : {}) })!;
   }
 
   private async leadRelease(file: string, rec: LeadRecord): Promise<void> {
@@ -561,7 +601,7 @@ export class AgoraMonitor {
       this.links.clear();
       this.log(next.available ? `agora: on the bus as ${next.member}${next.connected ? '' : ' (not connected)'}` : `agora: unavailable (${next.reason}${next.detail ? `: ${next.detail}` : ''})`);
     }
-    if (!next.available) { this.digest = undefined; this.lastNow = undefined; this.leadSupported = undefined; }
+    if (!next.available) { this.digest = undefined; this.lastNow = undefined; this.leadCheck = undefined; }
     this.opts.onState(this.state);
   }
 

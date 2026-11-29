@@ -18,6 +18,7 @@ vi.mock('react', async (original) => ({
     return [hooks.slots[i], (next: unknown) => { hooks.slots[i] = next; }];
   },
   useEffect: (fn: () => unknown) => hooks.effects.push(fn),
+  useRef: (current: unknown) => { const i = hooks.i++; if (!(i in hooks.slots)) hooks.slots[i] = { current }; return hooks.slots[i]; },
 }));
 vi.mock('../conn', () => ({ send: vi.fn() }));
 vi.mock('../hooks', () => ({ useNow: () => Date.parse('2026-11-29T12:00:00Z') }));
@@ -88,6 +89,17 @@ describe('Bus panel', () => {
     expect(send).toHaveBeenCalledWith({ t: 'agoraNowRefresh' });
   });
 
+  it('keeps an open Route form and card on their items when the digest inserts a row above them', () => {
+    hooks.i = 0; hooks.slots = [];
+    const rows = () => { hooks.i = 0; return elements(BusPanel() as Element).filter((el) => el.type === BusRow); };
+    const row = (item: string) => rows().find((el) => el.props.row.item === item)!;
+    row(need.item).props.onRoute(true);
+    row(held.item).props.onCard();
+    update((s) => ({ agoraNow: { ...s.agoraNow!, needs: [{ ...need, item: 'SymmakOS/agora#431', text: 'new' }, ...s.agoraNow!.needs] } }));
+    expect(rows().filter((el) => el.props.routing).map((el) => el.props.row.item)).toEqual([need.item]);
+    expect(rows().filter((el) => el.props.card).map((el) => el.props.row.item)).toEqual([held.item]);
+  });
+
   it('a row whose item a node holds focuses that node; any other row toggles the item’s card', () => {
     const onCard = vi.fn();
     const props = { routable: true, card: false, onCard, routing: false, onRoute: vi.fn() };
@@ -109,6 +121,13 @@ describe('Routing', () => {
   const form = () => call(RouteForm, { item: need.item, onClose });
   const onClose = vi.fn();
   beforeEach(() => onClose.mockClear());
+
+  it('offers a new worker only under true roots, as the daemon requires', () => {
+    update((s) => ({ nodes: { ...s.nodes, o: mk('o', 'closed-parent', 0) } }));
+    const options = elements(form()).filter((el) => el.type === 'option').map((el) => el.props.value);
+    expect(options).toContain('node:o');
+    expect(options).not.toContain('spawn:o');
+  });
 
   it('offers live Claude nodes and a new worker under each root, defaulting to the current session', () => {
     const options = elements(form()).filter((el) => el.type === 'option');
@@ -166,8 +185,16 @@ describe('Launcher', () => {
     box().props.onChange({ target: { checked: true } });
     expect(send).not.toHaveBeenCalled();
     expect(renderToStaticMarkup(view())).toContain('Replace the other launcher; Tiller keeps a backup.');
+    expect(button('Cancel').props.autoFocus).toBe(true); // focus moves into the dialog
     button('Cancel').props.onClick();
     expect(elements(view()).some((el) => el.props.role === 'alertdialog')).toBe(false);
+    // and comes back to the checkbox once it is enabled again
+    const focus = vi.fn();
+    hooks.effects.length = 0;
+    const tree = view();
+    (find(tree, (el) => el.props.type === 'checkbox') as unknown as { ref: { current: unknown } }).ref.current = { focus };
+    hooks.effects.forEach((fn) => fn());
+    expect(focus).toHaveBeenCalledOnce();
     box().props.onChange({ target: { checked: true } });
     button('Replace').props.onClick();
     expect(send).toHaveBeenCalledExactlyOnceWith({ t: 'agoraLauncher', enable: true });
@@ -176,6 +203,14 @@ describe('Launcher', () => {
     applyServer({ t: 'agoraLauncherSet', ok: true, launcher: 'tiller' });
     expect(getState().agoraLauncherReq).toBeNull();
     expect(box().props).toMatchObject({ checked: true, disabled: false });
+  });
+
+  it('shows the command it wrote, warns when its tl is gone, and says Agora needs a restart', () => {
+    update(() => ({ agora: { ...up, launcher: 'tiller', launcherCommand: ['/usr/bin/env', 'TL_HOME=/h', 'PATH=/bin', '/old/bin/tl', 'agora-launch', '--'], launcherMissing: true } }));
+    const html = renderToStaticMarkup(view());
+    expect(html).toContain('Runs /old/bin/tl');
+    expect(html).toContain('That tl no longer exists.');
+    expect(html).toContain('Agora picks a change up only when its daemon restarts; toggling “agents on” in Agora before then undoes it.');
   });
 
   it('switches at once when no other launcher is set, turns off, and shows a refusal', () => {

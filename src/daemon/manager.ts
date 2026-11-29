@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type Profile, harnessFor, isAgentKind, NEEDS_YOU_STATES, type Harness, type ArchivedNode, type Diff, type DigestItem, type Drain, type Transcript, type GitState, type ModEvent, type NodeKind, type NodeRecord, type NodeStatus, type NodeView, type Outcome, type Suggestion, type Effort, type Isolation, type Role, type Usage, type Worktree } from '../shared/protocol.js';
 import { AgoraMonitor, ITEM_ERROR, UNAVAILABLE, validItem, type AgoraNodeRef, type Exec } from './agora.js';
-import { tillerCommand } from './agora-launcher.js';
+import { launchDir, socketDir, tillerCommand } from './agora-launcher.js';
 import { loadConfig, type Config } from './config.js';
 import { UsageRegistry } from './usage.js';
 import { accountForProject, claudeConfigDir, claudeHomeOf, claudeHomes } from './claude-accounts.js';
@@ -118,7 +118,18 @@ export interface SpawnRequest {
   account?: string;
   /** An Agora work item key (validated by SPAWN_FIELDS) for a Claude agent node; see claimFirst. */
   item?: string;
+  /** Started by `tl agora-launch` (human only): recorded as NodeRecord.agoraLaunched, so the node never takes the Agora lead. */
+  agoraLaunch?: boolean;
 }
+
+/** Tiller's fixed line when the bus panel routes an item to a node; the person's note, if any, goes before it. */
+const routeLine = (item: string) => `Bus item ${item}. Run \`agora card ${item}\` for what's asked.`;
+
+/**
+ * Whether a node may take the Agora lead: a root Claude agent whose role is orchestrator (explicitly, from a preset, or
+ * by default as a root), and not one Agora's launcher started (`tl agora-launch`).
+ */
+const leadCandidate = (n: NodeRecord) => !n.parentId && !n.agoraLaunched && isAgentKind(n.kind) && harnessFor(n) === 'claude' && (n.role ?? 'orchestrator') === 'orchestrator';
 
 /** The brief's first line for a Claude node spawned with an Agora item: the node's own claim, in case Tiller's cannot run (see docs/agora.md). */
 export const claimFirst = (item: string) => `Claim ${item} on the bus first: agora claim ${item}\n\n`;
@@ -134,7 +145,7 @@ export interface ManagerOptions {
   terminateTimeoutMs?: number;
   /** Runs agora; tests inject it. Defaults to the real CLI. */
   agoraExec?: Exec;
-  /** Agora's daemon directory, holding launch.json; tests inject it. Defaults to Agora's own. */
+  /** Agora's daemon directory, holding launch.json (and, for tests, standing in for its socket folder too). Defaults to Agora's own. */
   agoraLaunchDir?: string;
 }
 
@@ -250,7 +261,10 @@ export class NodeManager extends EventEmitter {
       exec: opts.agoraExec,
       onNow: (now) => this.emit('agoraNow', now),
       leadFile: join(this.home, 'agora-lead.json'),
-      launchDir: opts.agoraLaunchDir,
+      launch: () => {
+        const dir = opts.agoraLaunchDir ?? launchDir();
+        return { dir, old: opts.agoraLaunchDir ?? socketDir(), saved: join(this.home, 'agora-launcher.json') };
+      },
       launchCommand: tillerCommand(fileURLToPath(new URL('../../bin/tl', import.meta.url)), this.home, this.path),
       onClaim: (id, outcome) => { if (this.registry.get(id)) this.registry.update(id, { agoraClaim: { outcome, at: Date.now() } }); },
       onClaimFailed: (id, text) => {
@@ -466,7 +480,7 @@ export class NodeManager extends EventEmitter {
       base = await wt.pickBase(req.cwd, head, { requested: req.base, protected: protectedBranches, pattern: config.worktrees.taskBranch, title: req.title });
     }
     const rec = this.registry.create({ // the resolved fields, so restart keeps them
-      parentId, kind: req.kind, ...(req.harness ? { harness: req.harness } : {}), ...(agoraItem ? { agoraItem } : {}), title: req.title, cwd: req.cwd,
+      parentId, kind: req.kind, ...(req.harness ? { harness: req.harness } : {}), ...(agoraItem ? { agoraItem } : {}), ...(req.agoraLaunch ? { agoraLaunched: true } : {}), title: req.title, cwd: req.cwd,
       model, effort, ...(adapter ? { explicit } : {}), ...(account ? { account } : {}), permissionMode, role, profile, preset: req.preset,
       sessionId: adapter ? req.followup?.sessionId ?? randomUUID() : undefined,
       ...(adapter && adapter.id !== 'claude' && req.followup?.transcriptPath ? { transcriptPath: req.followup.transcriptPath } : {}),
@@ -803,7 +817,7 @@ export class NodeManager extends EventEmitter {
   }
 
   private agoraRef(n: NodeRecord): AgoraNodeRef {
-    return { id: n.id, sessionId: n.sessionId, previousSessions: n.previousSessions, live: !!this.runtimes.get(n.id)?.session, ...(n.agoraItem ? { item: n.agoraItem } : {}), ...(n.agoraClaim ? { claim: n.agoraClaim.outcome } : {}), ...(!n.parentId && isAgentKind(n.kind) && harnessFor(n) === 'claude' ? { root: true } : {}) };
+    return { id: n.id, sessionId: n.sessionId, previousSessions: n.previousSessions, live: !!this.runtimes.get(n.id)?.session, ...(n.agoraItem ? { item: n.agoraItem } : {}), ...(n.agoraClaim ? { claim: n.agoraClaim.outcome } : {}), ...(leadCandidate(n) ? { orchestrator: true } : {}) };
   }
 
   /**
@@ -815,11 +829,13 @@ export class NodeManager extends EventEmitter {
     if (!this.agora.state.available) return { ok: false, error: UNAVAILABLE };
     if (!validItem(item)) return { ok: false, error: ITEM_ERROR };
     if (!nodeId === !spawnUnder) return { ok: false, error: 'give exactly one of nodeId and spawnUnder' };
-    const what = req.note?.trim() || this.agora.needText(item);
+    // Only the person's note goes out as their words, with a line Tiller writes. What teammates wrote on the bus never
+    // does: the node reads it from the card, where it is plainly theirs.
+    const note = req.note?.trim(), line = routeLine(item);
     if (nodeId) {
       const target = this.registry.get(nodeId);
       if (!target || !isAgentKind(target.kind)) return { ok: false, error: `no agent node ${nodeId}` };
-      const r = await deliver(this, HUMAN, nodeId, `Bus item ${item}${what ? `: ${what}` : ''}. Run \`agora card ${item}\`.`);
+      const r = await deliver(this, HUMAN, nodeId, note ? `${note}\n\n${line}` : line);
       return r.outcome === 'delivered' || r.outcome === 'queued' ? { ok: true, nodeId } : { ok: false, nodeId, error: r.detail ?? r.outcome };
     }
     const root = this.registry.get(spawnUnder!);
@@ -827,7 +843,7 @@ export class NodeManager extends EventEmitter {
     try {
       const view = await this.spawn({
         kind: 'claude', parentId: root.id, title: item, cwd: root.cwd, item, byHuman: true,
-        prompt: `Work on bus item ${item}${what ? `: ${what}` : ''}.\n\nRun \`agora card ${item}\` for its goal, plan and open needs, post progress to the item as you go, and report what you did.`,
+        prompt: `${note ? `${note}\n\n` : ''}${line}\n\nPost progress to the item as you go, and report what you did.`,
       });
       return { ok: true, nodeId: view.id };
     } catch (e) { return { ok: false, error: (e as Error).message }; }

@@ -160,6 +160,8 @@ export interface NodeRecord {
   agoraItem?: string;
   /** How Tiller's one claim of agoraItem ended, and when: 'claimed' (or the node already held it), 'refused' (its parent was told) or 'gave-up' (the session never joined the bus). Once set, Tiller never claims for the node again, across daemon restarts. Absent until then. */
   agoraClaim?: { outcome: AgoraClaimOutcome; at: number };
+  /** Started by `tl agora-launch`, Agora's launcher: never offered the Agora lead (docs/agora.md#lead). */
+  agoraLaunched?: true;
   parentId: string | null;
   kind: NodeKind;
   /** Which agent CLI runs the node. Absent on legacy records and terminals; an agent defaults to claude. */
@@ -261,7 +263,7 @@ export type AgoraClaimOutcome = 'claimed' | 'refused' | 'gave-up';
 
 export type AgoraState =
   | { available: false; reason: 'disabled' | 'not-installed' | 'no-daemon' | 'no-team' | 'error'; detail?: string }
-  | { available: true; member: string; connected: boolean; launcher?: AgoraLauncher; lead?: AgoraLead };
+  | { available: true; member: string; connected: boolean; launcher?: AgoraLauncher; /** While launcher is 'tiller': the command launch.json holds, and whether its tl no longer exists. */ launcherCommand?: string[]; launcherMissing?: true; lead?: AgoraLead };
 
 /** Whether Agora's "agents on" and Assign launches go through Tiller (`tiller`, Tiller wrote launch.json), another command (`other`), or the desktop app (`none`). Absent until read. */
 export type AgoraLauncher = 'tiller' | 'other' | 'none';

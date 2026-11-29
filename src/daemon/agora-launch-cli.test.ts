@@ -29,12 +29,33 @@ afterEach(() => { process.argv = argv; exits.length = 0; vi.useRealTimers(); vi.
 it('spawns a root Claude node in the folder on the prompt, as the human, and returns', async () => {
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify({ data: { nodeId: 'n-1' } })));
   vi.stubGlobal('fetch', fetch);
-  await tl('agora-launch', '/work/repo', 'Fix the poll\nsecond line');
+  await tl('agora-launch', '--', '/work/repo', 'Fix the poll\nsecond line');
   expect(fetch.mock.calls.map(([url, init]) => [url, (init.headers as Record<string, string>)['X-TL-Node'], JSON.parse(init.body as string)])).toEqual([
-    ['http://127.0.0.1:7809/api/spawn', 'human', { kind: 'claude', title: 'Fix the poll', cwd: '/work/repo', prompt: 'Fix the poll\nsecond line' }],
+    ['http://127.0.0.1:7809/api/spawn', 'human', { kind: 'claude', title: 'Fix the poll', cwd: '/work/repo', prompt: 'Fix the poll\nsecond line', agoraLaunch: true }],
   ]);
   expect(console.log).toHaveBeenCalledWith('started Fix the poll (n-1)');
   expect(exits).toEqual([]);
+});
+
+it('takes a prompt that starts with "-" after --', async () => {
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify({ data: { nodeId: 'n-1' } })));
+  vi.stubGlobal('fetch', fetch);
+  await tl('agora-launch', '--', '/work/repo', '--fix the poll');
+  expect(JSON.parse(fetch.mock.calls[0]![1].body as string)).toMatchObject({ title: '--fix the poll', prompt: '--fix the poll' });
+  expect(exits).toEqual([]);
+});
+
+it('reports success once the daemon has answered, even if the timer runs out while its body is read', async () => {
+  vi.useFakeTimers();
+  let body!: (s: string) => void;
+  const reply = { status: 200, ok: true, json: () => new Promise((r) => { body = (s) => r(JSON.parse(s)); }) } as unknown as Response;
+  vi.stubGlobal('fetch', vi.fn(async () => reply));
+  const run = tl('agora-launch', '--', '/work/repo', 'go');
+  await vi.advanceTimersByTimeAsync(25_000);
+  body(JSON.stringify({ data: { nodeId: 'n-1' } }));
+  await run;
+  expect(exits).toEqual([]);
+  expect(console.log).toHaveBeenCalledWith('started go (n-1)');
 });
 
 it('refuses missing arguments, and gives up within 20 s when the daemon does not answer', async () => {

@@ -18,10 +18,19 @@ const ROUTABLE: Section[] = ['needs', 'stuck'];
 /** Digest times are Agora's strings: an age when they parse, else as given. */
 const age = (at: string, now: number) => { const t = Date.parse(at); return Number.isNaN(t) ? at : `${fmtAge(now - t)} ago`; };
 
-/** Live Claude nodes that can take a routed item, and the session roots a new worker can go under. */
+/** Live Claude nodes that can take a routed item, and the roots a new worker can go under (the daemon takes only true roots). */
 export function routeTargets(nodes: Record<string, NodeView>) {
   const live = Object.values(nodes).filter((n) => isAgentKind(n.kind) && harnessFor(n) === 'claude' && !n.status.exited);
-  return { live, roots: live.filter((n) => !n.parentId || !nodes[n.parentId]) };
+  return { live, roots: live.filter((n) => !n.parentId) };
+}
+
+/**
+ * Each row's identity, by section and item, so an open card or Route form stays on its item when the digest moves rows
+ * about. Rows for the same item in one section are told apart by their order among themselves.
+ */
+function rowIds(section: Section, rows: AgoraNowRow[]): string[] {
+  const seen = new Map<string, number>();
+  return rows.map((r) => { const n = seen.get(r.item) ?? 0; seen.set(r.item, n + 1); return `${section}:${r.item}#${n}`; });
 }
 
 /**
@@ -48,8 +57,8 @@ export function BusPanel() {
     {!now ? <p className="hint">Loading the bus…</p> : <div className="bus-list">
       {SECTIONS.map(([key, label]) => <section key={key} aria-labelledby={`bus-${key}`}>
         <h3 id={`bus-${key}`}>{label} <span className="agora-by">{now[key].length + now.more[key]}</span></h3>
-        {now[key].length ? <ul>{now[key].map((row, i) => {
-          const id = `${key}:${i}`;
+        {now[key].length ? <ul>{rowIds(key, now[key]).map((id, i) => {
+          const row = now[key][i]!;
           return <BusRow key={id} row={row} routable={ROUTABLE.includes(key)}
             card={card === id} onCard={() => setCard(card === id ? null : id)}
             routing={routing === id} onRoute={(open) => setRouting(open ? id : null)} />;
