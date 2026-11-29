@@ -1,0 +1,157 @@
+{
+  "version": "08bb49ae8b22",
+  "update": "find main's tip: network down",
+  "team": {
+    "url": "https://bus.example/",
+    "member": "kevin",
+    "connected": true,
+    "last_ok": "2026-11-01T12:00:00Z",
+    "board": [
+      {
+        "id": "ben/y1",
+        "alias": "ben/otter",
+        "cwd": "/b",
+        "last_active": "2026-11-01T12:00:00Z",
+        "title": "Fix login",
+        "branch": "fix/login",
+        "pr": "https://github.com/o/r/pull/9",
+        "model": "claude-opus-5-5",
+        "harness": "Claude Code",
+        "version": "1.2.3",
+        "holds": [
+          {
+            "item": "PROJ-12",
+            "until": "2026-11-01T16:00:00Z"
+          }
+        ],
+        "latest": {
+          "item": "PROJ-12",
+          "text": "reading the spec",
+          "at": "2026-11-01T12:00:00Z"
+        }
+      },
+      {
+        "id": "kevin/c1",
+        "alias": "kevin/otter",
+        "cwd": "/w",
+        "last_active": "2026-11-01T12:00:00Z",
+        "desktop": "local_3f47cb4a-6364-42f2-8b62-09e62e123458",
+        "holds": []
+      },
+      {
+        "id": "kevin/s-origin",
+        "alias": "kevin/heron",
+        "cwd": "/t",
+        "last_active": "2026-11-01T12:00:00Z",
+        "holds": [
+          {
+            "item": "PROJ-7",
+            "until": "2026-11-01T11:00:00Z"
+          },
+          {
+            "item": "SymmakOS/bus#21",
+            "until": "2026-11-01T16:00:00Z"
+          }
+        ],
+        "latest": {
+          "item": "SymmakOS/bus#21",
+          "text": "wiring the poll",
+          "at": "2026-11-01T11:59:00Z"
+        }
+      }
+    ],
+    "board_at": "2026-11-01T12:00:00Z",
+    "channels": [
+      {
+        "item": "SymmakOS/bus#21",
+        "head": 3
+      },
+      {
+        "item": "PROJ-12",
+        "head": 1
+      }
+    ],
+    "heads": [
+      {
+        "stream": "inbox/kevin",
+        "head": 2
+      },
+      {
+        "stream": "team",
+        "head": 5
+      }
+    ]
+  },
+  "sessions": [
+    {
+      "Name": "otter",
+      "Conversation": "c1",
+      "Pid": 100,
+      "Cwd": "/w",
+      "NoApprovals": false,
+      "Listening": true,
+      "Queued": 0,
+      "LastSeen": "2026-11-01T12:00:00Z",
+      "Ended": false,
+      "Origin": "c1",
+      "Root": "/w",
+      "Watched": true,
+      "Title": "",
+      "Branch": "",
+      "PR": "",
+      "Harness": "Codex",
+      "Model": "gpt-5.6-sol",
+      "Version": "0.167.0",
+      "Said": "Reading the spec.",
+      "Desktop": "local_3f47cb4a-6364-42f2-8b62-09e62e123458"
+    },
+    {
+      "Name": "lynx",
+      "Conversation": "c2",
+      "Pid": 101,
+      "Cwd": "/x",
+      "NoApprovals": false,
+      "Listening": false,
+      "Queued": 2,
+      "LastSeen": "2026-11-01T12:00:00Z",
+      "Ended": true,
+      "Origin": "c2",
+      "Root": "/x",
+      "Watched": false,
+      "Title": "",
+      "Branch": "",
+      "PR": "",
+      "Harness": "",
+      "Model": "",
+      "Version": "",
+      "Said": "",
+      "Desktop": ""
+    },
+    {
+      "Name": "heron",
+      "Conversation": "s-now",
+      "Pid": 102,
+      "Cwd": "/t",
+      "NoApprovals": false,
+      "Listening": false,
+      "Queued": 3,
+      "LastSeen": "2026-11-01T12:00:00Z",
+      "Ended": false,
+      "Origin": "s-origin",
+      "Root": "/t",
+      "Watched": true,
+      "Title": "",
+      "Branch": "",
+      "PR": "",
+      "Harness": "Claude Code",
+      "Model": "claude-opus-5-5",
+      "Version": "0.167.0",
+      "Said": "",
+      "Desktop": ""
+    }
+  ],
+  "projects": [
+    "/w"
+  ],
+  "launching": true
+}

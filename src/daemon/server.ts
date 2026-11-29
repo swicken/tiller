@@ -7,7 +7,7 @@ import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
-import { APPROVAL_ID, HARNESSES, shellNodeId, shellStreamId, type ClientMessage, type Dnd, type NativeNotification, type NodeView, type ServerMessage, type Usage } from '../shared/protocol.js';
+import { APPROVAL_ID, HARNESSES, shellNodeId, shellStreamId, type AgoraState, type ClientMessage, type Dnd, type NativeNotification, type NodeView, type ServerMessage, type Usage } from '../shared/protocol.js';
 import { loadConfig } from './config.js';
 import { DEFAULT_PORT } from './home.js';
 import type { NodeManager, NotifyEvent } from './manager.js';
@@ -203,6 +203,8 @@ export async function startServer(manager: NodeManager, opts: { port?: number } 
   manager.on('usageSources', (sources) => broadcast({ t: 'usageSources', sources }));
   manager.on('usage', (usage: Usage) => broadcast({ t: 'usage', usage }));
   manager.on('sessionOrder', (ids: string[]) => broadcast({ t: 'sessionOrder', ids }));
+  manager.on('agora', (state: AgoraState) => broadcast({ t: 'agora', state }));
+  manager.agora.viewers = () => [...clients].some((c) => c.authed);
   // While a restart drains, every node change may change who it waits for.
   let lastDrain = '';
   const syncDrain = () => {
@@ -354,7 +356,8 @@ export async function startServer(manager: NodeManager, opts: { port?: number } 
           c.kind = msg.client;
           syncUpdateChecks();
           clearTimeout(authTimer);
-          sendTo(c, { t: 'snapshot', update: updates.status(), nodes: manager.list().map(forUi), usage: manager.usage, usageSources: manager.usageRegistry.sources, dnd, drain: manager.drainView(), sessionOrder: manager.sessionOrder() });
+          sendTo(c, { t: 'snapshot', update: updates.status(), nodes: manager.list().map(forUi), usage: manager.usage, usageSources: manager.usageRegistry.sources, dnd, drain: manager.drainView(), sessionOrder: manager.sessionOrder(), agora: manager.agora.state });
+          manager.agora.wake();
           for (const [confirmId, { text }] of pendingConfirms) sendTo(c, { t: 'confirm', confirmId, text });
         } else {
           ws.close(4401, 'auth required');

@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type Profile, harnessFor, isAgentKind, NEEDS_YOU_STATES, type Harness, type ArchivedNode, type Diff, type DigestItem, type Drain, type Transcript, type GitState, type ModEvent, type NodeKind, type NodeRecord, type NodeStatus, type NodeView, type Outcome, type Suggestion, type Effort, type Isolation, type Role, type Usage, type Worktree } from '../shared/protocol.js';
+import { AgoraMonitor } from './agora.js';
 import { loadConfig, type Config } from './config.js';
 import { UsageRegistry } from './usage.js';
 import { accountForProject, claudeConfigDir, claudeHomeOf, claudeHomes } from './claude-accounts.js';
@@ -179,6 +180,7 @@ export interface NodeRuntime {
  *   'notify'  (n: NotifyEvent)
  *   'usage'   (u: Usage)                  a node reported account-level rate limits
  *   'sessionOrder' (ids: string[])       the human rearranged the session tabs
+ *   'agora'   (s: AgoraState)            Agora became available or not, or its member or connection changed
  */
 export class NodeManager extends EventEmitter {
   readonly home: string;
@@ -188,6 +190,8 @@ export class NodeManager extends EventEmitter {
   /** The newest Claude report per Tiller account ('' for nodes without one), so an agent sees its own account's. */
   readonly usageByAccount = new Map<string, Usage>();
   readonly usageRegistry: UsageRegistry;
+  /** Agora, the team bus: its state and each node's session on it. index.ts starts it; the server tells it about viewers. */
+  readonly agora: AgoraMonitor;
   /** Base URL of the daemon, set by the server once it knows its port. */
   endpoint = '';
   /** Whether any connected UI client has node `id` selected; set by the server. A selected node never turns unread. */
@@ -225,6 +229,13 @@ export class NodeManager extends EventEmitter {
     this.terminateTimeoutMs = opts.terminateTimeoutMs;
     this.shells = new Shells(this, this.shell);
     this.usageRegistry = new UsageRegistry(this.path, () => claudeHomes(this.home).filter((d): d is string => !!d));
+    this.agora = new AgoraMonitor({
+      path: this.path,
+      config: () => loadConfig(null, this.home).agora,
+      nodes: () => this.registry.list().filter((n) => n.sessionId).map((n) => ({ id: n.id, sessionId: n.sessionId, previousSessions: n.previousSessions, live: !!this.runtimes.get(n.id)?.session })),
+      onState: (state) => this.emit('agora', state),
+      onNode: (id) => this.emitNode(id),
+    });
     mkdirSync(join(this.home, 'nodes'), { recursive: true, mode: 0o700 });
     chmodSync(this.home, 0o700); // mkdir's mode does not apply to a directory that already existed
     ensurePresets(this.home);
@@ -270,13 +281,13 @@ export class NodeManager extends EventEmitter {
     if (!rec || !rt || !status) return undefined;
     const withModel = status.model || !rec.model ? status : { ...status, model: rec.model };
     const s = withModel.effort || !rec.effort ? withModel : { ...withModel, effort: rec.effort };
-    const { git, outcome, gate } = rt;
+    const { git, outcome, gate } = rt, agora = this.agora.node(id);
     // The kind checks stay outside the cache: a harness change can turn a Claude node into another.
     const claudeRoot = !rec.parentId && isAgentKind(rec.kind) && harnessFor(rec) === 'claude';
     if (claudeRoot && !this.repoAccounts.has(id)) this.repoAccounts.set(id, this.repoAccountOf(rec));
     const repoAccount = claudeRoot ? this.repoAccounts.get(id) : undefined;
     const shown = rt.busy === 'changing harness' ? { ...s, activity: rt.stoppingAfterFailedChange ? 'waiting for old process exit; harness unchanged' : 'changing harness' } : gate?.state === 'running' ? { ...s, activity: `gate: ${gate.command}` } : s;
-    return { ...rec, status: git ? { ...shown, git } : shown, unread: !!rt.unread, ...(outcome ? { outcome } : {}), ...(gate ? { gate: gate.state } : {}), ...(rt.busy === 'changing harness' ? { changingHarness: true } : {}), ...(repoAccount !== undefined ? { repoAccount } : {}), ...(rt.suggestion ? { suggestion: rt.suggestion } : {}), ...(this.shells.ready(id) ? { shellReady: true as const } : {}) };
+    return { ...rec, status: git ? { ...shown, git } : shown, unread: !!rt.unread, ...(outcome ? { outcome } : {}), ...(gate ? { gate: gate.state } : {}), ...(rt.busy === 'changing harness' ? { changingHarness: true } : {}), ...(repoAccount !== undefined ? { repoAccount } : {}), ...(rt.suggestion ? { suggestion: rt.suggestion } : {}), ...(this.shells.ready(id) ? { shellReady: true as const } : {}), ...(agora ? { agora } : {}) };
   }
 
   /**
@@ -1088,6 +1099,7 @@ export class NodeManager extends EventEmitter {
     clearTimeout(this.drainState?.lease);
     if (opts.clearLive) this.registry.setLive([]);
     clearInterval(this.sweepTimer);
+    this.agora.stop();
     const wait = this.terminateTimeoutMs ?? SHUTDOWN_WAIT_MS;
     const work: Promise<unknown>[] = [];
     for (const rt of this.runtimes.values()) {

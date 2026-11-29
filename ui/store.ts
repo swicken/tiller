@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { ArchivedNode, ClaudeAccountView, Conversation, ConversationSummary, InstalledReleaseNotes, Diff, DigestItem, Dnd, Drain, ServerMessage, Transcript, UpdateStatus, Usage, UsageSource } from '../src/shared/protocol';
+import type { AgoraState, ArchivedNode, ClaudeAccountView, Conversation, ConversationSummary, InstalledReleaseNotes, Diff, DigestItem, Dnd, Drain, ServerMessage, Transcript, UpdateStatus, Usage, UsageSource } from '../src/shared/protocol';
 import type { ReviewComment } from './diff';
 import { arrange, besideSession, pickInitial, rootOf } from './sidebar/sessions';
 import { insertSorted, type Nodes } from './sidebar/tree';
@@ -60,6 +60,8 @@ export interface State {
   /** A daemon restart waiting for agents to finish their turns. */
   drain?: Drain;
   usageSources?: UsageSource[];
+  /** The Agora team bus as the daemon last reported it; absent from daemons without Agora support. Agora UI renders only when `available`. */
+  agora?: AgoraState;
   usageScanning?: boolean;
   /** Configured Claude accounts with their login state, as the last claudeAccounts reply gave them; absent until one arrives. */
   claudeAccounts?: ClaudeAccountView[];
@@ -204,7 +206,7 @@ export function applyServer(m: ServerMessage) {
         order = arrange(nodes, order, sessionOrder);
         const base = { ...s, order, opened: s.opened.filter((id) => nodes[id]) };
         const sel = s.selected && nodes[s.selected] ? s.selected : pickInitial(nodes, order, s.selected ? undefined : wantedNode);
-        return { confirms: [], order, sessionOrder, opened: base.opened, update: m.update, usage: m.usage ?? s.usage, usageSources: m.usageSources ?? s.usageSources, dnd: m.dnd, drain: m.drain, ...choose(base, nodes, sel) };
+        return { confirms: [], order, sessionOrder, opened: base.opened, update: m.update, usage: m.usage ?? s.usage, usageSources: m.usageSources ?? s.usageSources, dnd: m.dnd, drain: m.drain, agora: m.agora, ...choose(base, nodes, sel) };
       });
     case 'update':
       if (m.update.failed && m.update.failed !== state.update?.failed) toast(m.update.failed, undefined, 'bad');
@@ -213,6 +215,8 @@ export function applyServer(m: ServerMessage) {
       return update(() => ({ dnd: { on: m.on, until: m.until } }));
     case 'drain':
       return update(() => ({ drain: m.drain }));
+    case 'agora':
+      return update(() => ({ agora: m.state }));
     case 'usageSources':
       return update(() => ({ usageSources: m.sources, usageScanning: false }));
     case 'usage':

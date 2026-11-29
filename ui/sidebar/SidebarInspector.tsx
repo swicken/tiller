@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { isAgentKind, PROFILE_LABELS, profileFor, type NodeView } from '../../src/shared/protocol';
+import { isAgentKind, PROFILE_LABELS, profileFor, type AgoraState, type NodeView } from '../../src/shared/protocol';
 import { fmtTokens, shortModel } from '../../src/shared/format';
 import { CtxBar, DiffCounts, outcomeLabel, StateDot } from '../controls/Bits';
 import { Icon } from '../controls/icons';
@@ -23,7 +23,7 @@ export function inspectorHeight(preferred: number, available: number) {
 
 export const readInspectorHeight = () => readPreference(HEIGHT);
 
-export function SidebarInspector({ node, onClose }: { node: NodeView | null; onClose: () => void }) {
+export function SidebarInspector({ node, agora, onClose }: { node: NodeView | null; agora?: AgoraState; onClose: () => void }) {
   const root = useRef<HTMLElement>(null);
   const [available, setAvailable] = useState(() => typeof window === 'undefined' ? 600 : window.innerHeight);
 
@@ -49,6 +49,7 @@ export function SidebarInspector({ node, onClose }: { node: NodeView | null; onC
   const git = s?.git;
   const agent = node && isAgentKind(node.kind);
   const kind = node && statusKind(node);
+  const bus = agora?.available && node?.agora ? { ...agora, ...node.agora } : undefined;
   const row = (label: string, value: React.ReactNode) => <div className="inspector-fact"><dt>{label}</dt><dd>{value}</dd></div>;
 
   return <section id="sidebar-inspector" ref={root} aria-label="Selected node details" style={{ height }}>
@@ -90,6 +91,19 @@ export function SidebarInspector({ node, onClose }: { node: NodeView | null; onC
             {git.conflicts && row('Conflicts', <span className="warn">Merging {git.base} conflicts in {git.conflicts.join(', ')}</span>)}
           </>}
         </dl>
+        {bus && <><h3>Agora</h3>
+          {bus.onBus ? <dl className="inspector-facts">
+            {row('Alias', <span className="inspector-path">{bus.alias}</span>)}
+            {row('Item', bus.item ? <span className="inspector-path">{bus.item}</span> : 'None held')}
+            {bus.item && row('Open needs', bus.needs === undefined ? 'Not read yet' : <span className={bus.needs ? 'warn' : undefined}>{bus.needs}</span>)}
+            {row('Queued', `${bus.queued} bus message${bus.queued === 1 ? '' : 's'}`)}
+            {bus.idle !== undefined && row('Listener', bus.idle ? 'Idle (parked)' : 'Active')}
+          </dl> : <p className="inspector-empty">Not on the bus</p>}
+          <dl className="inspector-facts">
+            {row('Member', bus.member)}
+            {row('Connection', bus.connected ? 'Connected' : <span className="warn">Offline</span>)}
+          </dl>
+        </>}
         {agent && <><h3>Context</h3><p>{s.contextPct !== undefined ? <CtxBar pct={s.contextPct} /> : 'Not reported'}
           {s.contextTokens !== undefined && s.contextWindow !== undefined && <span className="inspector-tokens">{fmtTokens(s.contextTokens)} / {fmtTokens(s.contextWindow)} tokens</span>}
         </p></>}
