@@ -46,6 +46,7 @@ export function Sidebar({ onSettings }: { onSettings: () => void }) {
   const selected = useStore((s) => s.selected);
   const exited = useStore((s) => Object.values(s.nodes).filter((n) => n.status.exited).length);
   const node = useStore((s) => s.selected ? s.nodes[s.selected] ?? null : null);
+  const agora = useStore((s) => s.agora);
   const [detailsOpen, setDetailsOpen] = useState(readSidebarDetails);
   const detailsButton = useRef<HTMLButtonElement>(null);
   const restoreDetailsFocus = useRef(false);
@@ -81,7 +82,7 @@ export function Sidebar({ onSettings }: { onSettings: () => void }) {
             {rows.map((r) => <NodeRow key={r.node.id} row={r} tabStop={r.node.id === tabStop} />)}
             {!rows.length && <p className="hint">Choose New session to start an agent or terminal.</p>}
           </div>
-          {detailsOpen ? <SidebarInspector node={node} onClose={() => { restoreDetailsFocus.current = true; changeDetails(false); }} /> :
+          {detailsOpen ? <SidebarInspector node={node} agora={agora} onClose={() => { restoreDetailsFocus.current = true; changeDetails(false); }} /> :
             <button ref={detailsButton} className="details-reopen" aria-expanded={false} aria-controls="sidebar-inspector"
               onClick={() => { restoreDetailsFocus.current = true; changeDetails(true); }}><Icon name="chevron" size={12} />Show details</button>}
         </div>
