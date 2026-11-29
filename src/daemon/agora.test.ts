@@ -139,7 +139,7 @@ it('drops bad board and session entries one by one, and leaves idle out for a bo
   await t.monitor.poll();
   expect(t.monitor.state).toMatchObject({ available: true });
   expect(t.monitor.node('heron')).toMatchObject({ onBus: true, alias: 'kevin/heron', queued: 3 });
-  expect(t.monitor.node('boardonly')).toEqual({ onBus: true, alias: '', queued: 0 });
+  expect(t.monitor.node('boardonly')).toEqual({ onBus: true, alias: 'kevin/board-only', queued: 0 });
 });
 
 it('passes the item after --, so an item key cannot be read as a flag', async () => {
@@ -153,7 +153,7 @@ it('passes the item after --, so an item key cannot be read as a flag', async ()
 });
 
 it('runs agora as the person, not as an agent session', () => {
-  const env = agoraEnv('/bin', { HOME: '/h', PATH: '/x', BUS_SESSION: 'conv', CODEX_SESSION_ID: 'codex' });
+  const env = agoraEnv('/bin', { HOME: '/h', PATH: '/x', BUS_SESSION: 'conv', CODEX_SESSION_ID: 'codex', COPILOT_AGENT_SESSION_ID: 'copilot' });
   expect(env).toEqual({ HOME: '/h', PATH: '/bin' });
 });
 

@@ -48,7 +48,7 @@ const NO_TEAM = /no team configured/i;
 
 /** The daemon's environment for agora, without the variables that would make it act as one agent session: it must use the person's socket. */
 export function agoraEnv(path: string, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const { BUS_SESSION: _bus, CODEX_SESSION_ID: _codex, ...rest } = env;
+  const { BUS_SESSION: _bus, CODEX_SESSION_ID: _codex, COPILOT_AGENT_SESSION_ID: _copilot, ...rest } = env;
   return { ...rest, PATH: path };
 }
 
@@ -97,7 +97,7 @@ export function joinNodes(status: Status, nodes: AgoraNodeRef[], now: number): M
     if (session && (session.NoApprovals || !session.Watched)) { out.set(node.id, { onBus: false }); continue; }
     const item = entry?.holds?.find((h) => Date.parse(h.until) > now)?.item;
     out.set(node.id, {
-      onBus: true, alias: entry?.alias ?? `${member}/${session?.Name || entry?.id.split('/').at(-1)}`,
+      onBus: true, alias: entry?.alias || `${member}/${session?.Name || entry?.id.split('/').at(-1)}`,
       ...(item ? { item } : {}), ...(session ? { idle: session.Listening } : {}), queued: session?.Queued ?? 0,
     });
   }
