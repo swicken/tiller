@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgoraState } from '../shared/protocol.js';
-import { AgoraMonitor, agoraEnv, type AgoraConfig, type AgoraNodeRef, type ExecResult } from './agora.js';
+import { AgoraMonitor, agoraEnv, validItem, type AgoraConfig, type AgoraNodeRef, type ExecResult } from './agora.js';
 
 /** Agora's status testdata (internal/daemon/testdata/status.json), plus session s-now (origin s-origin) holding SymmakOS/bus#21. */
 const FIXTURE = readFileSync(new URL('./agora.fixture.json', import.meta.url), 'utf8');
@@ -32,15 +32,19 @@ function setup({ path = binDir(), nodes = [] as AgoraNodeRef[], config = { enabl
   let status = ok(FIXTURE);
   let cardResult = card(2);
   const clock = { now: NOW };
-  const states: AgoraState[] = [], changed: string[] = [], logs: string[] = [];
-  const exec = vi.fn(async (_file: string, args: string[]) => (args[0] === 'card' ? cardResult : status));
+  const states: AgoraState[] = [], changed: string[] = [], logs: string[] = [], claimFailed: [string, string][] = [];
+  /** What claim, release and link print; status and card have their own setters. */
+  const results: Record<string, ExecResult> = { claim: ok('claimed\n'), release: ok('released\n'), link: ok('{"item":"x","url":"https://bus.example/#item:x"}\n') };
+  const exec = vi.fn(async (_file: string, args: string[], _opts?: { env?: Record<string, string>; timeoutMs?: number }) =>
+    (args[0] === 'card' ? cardResult : results[args[0]!] ?? status));
   const monitor = new AgoraMonitor({
     path, config: () => config, nodes: () => nodes, exec, now: () => clock.now, log: (l) => logs.push(l),
-    onState: (s) => states.push(s), onNode: (id) => changed.push(id),
+    onState: (s) => states.push(s), onNode: (id) => changed.push(id), onClaimFailed: (id, text) => claimFailed.push([id, text]),
   });
   monitor.viewers = () => true;
   return {
-    monitor, exec, states, changed, logs, clock, config,
+    monitor, exec, states, changed, logs, clock, config, results, claimFailed,
+    calls: (cmd: string) => exec.mock.calls.filter(([, args]) => args[0] === cmd),
     setStatus: (r: ExecResult) => { status = r; },
     setCard: (r: ExecResult) => { cardResult = r; },
     cardCalls: () => exec.mock.calls.filter(([, args]) => args[0] === 'card').length,
@@ -244,6 +248,131 @@ it('polls only while a UI client is connected or, when available, a node is live
   await down.monitor.poll();
   await down.monitor.poll();
   expect(down.exec).toHaveBeenCalledTimes(1);
+});
+
+describe('items', () => {
+  const ITEM = 'SymmakOS/agora#424';
+  const withItem = (n: AgoraNodeRef, item = ITEM): AgoraNodeRef => ({ ...n, item });
+
+  it('accepts Agora item keys and rejects whitespace, a leading -, other characters and long keys', () => {
+    for (const k of [ITEM, 'PROJ-12', 'SymmakOS/bus:fix#2', 'a']) expect(validItem(k)).toBe(true);
+    for (const k of ['', '-json', '--', 'a b', 'a\nb', 'a;b', '$(x)', 'x'.repeat(129)]) expect(validItem(k)).toBe(false);
+  });
+
+  it('claims a node\'s item once, for its session, once the session is on the bus', async () => {
+    const t = setup({ nodes: [withItem(node('otter', 'c1'))] });
+    await t.monitor.poll();
+    expect(t.calls('claim')).toEqual([[expect.stringMatching(/agora$/), ['claim', '--', ITEM], { env: { BUS_SESSION: 'c1' }, timeoutMs: 15_000 }]]);
+    t.clock.now += 5000;
+    await t.monitor.poll();
+    expect(t.calls('claim')).toHaveLength(1);
+    expect(t.claimFailed).toEqual([]);
+  });
+
+  it('does not claim an item the node already holds, or for a node that is not live', async () => {
+    const t = setup({ nodes: [withItem(node('heron', 's-now'), 'SymmakOS/bus#21'), withItem(node('otter', 'c1', false))] });
+    await t.monitor.poll();
+    expect(t.calls('claim')).toEqual([]);
+  });
+
+  it('tells the parent when the claim is refused, and does not retry', async () => {
+    const t = setup({ nodes: [withItem(node('otter', 'c1'))] });
+    t.results.claim = { ...fail(''), stdout: 'held by ben/otter until 16:00\n' };
+    await t.monitor.poll();
+    expect(t.claimFailed).toEqual([['otter', `Tiller could not claim ${ITEM} on the bus for otter: it is held by ben/otter until 16:00. Tiller will not retry.`]]);
+    t.clock.now += 5000;
+    await t.monitor.poll();
+    expect(t.calls('claim')).toHaveLength(1);
+  });
+
+  it('waits for the session to join the bus, and gives up after five minutes', async () => {
+    const nodes = [withItem(node('late', 'late-1')), withItem(node('never', 'never-1'))];
+    const status = JSON.parse(FIXTURE);
+    const t = setup({ nodes });
+    await t.monitor.poll();
+    t.clock.now += 60_000;
+    status.sessions.push({ ...status.sessions[0], Name: 'late', Conversation: 'late-1', Origin: 'late-1' });
+    t.setStatus(ok(JSON.stringify(status)));
+    await t.monitor.poll();
+    expect(t.calls('claim').map(([, args]) => args)).toEqual([['claim', '--', ITEM]]);
+    t.clock.now += 5 * 60_000;
+    await t.monitor.poll();
+    expect(t.logs).toContain(`agora: never's session did not join the bus; not claiming ${ITEM}`);
+    status.sessions.push({ ...status.sessions[0], Name: 'never', Conversation: 'never-1', Origin: 'never-1' });
+    t.setStatus(ok(JSON.stringify(status)));
+    await t.monitor.poll();
+    expect(t.calls('claim')).toHaveLength(1);
+  });
+
+  it('runs nothing while Agora is disabled or unavailable', async () => {
+    const t = setup({ nodes: [withItem(node('otter', 'c1'))], config: { enabled: 'off', pollSeconds: 5 } });
+    await t.monitor.poll();
+    await t.monitor.release(withItem(node('otter', 'c1')));
+    expect(await t.monitor.card(ITEM)).toEqual({ error: 'agora unavailable' });
+    expect(t.exec).not.toHaveBeenCalled();
+
+    const u = setup({ nodes: [withItem(node('otter', 'c1'))] });
+    u.setStatus(fail('agora: no team configured'));
+    await u.monitor.poll();
+    await u.monitor.release(withItem(node('otter', 'c1')));
+    expect(await u.monitor.card(ITEM)).toEqual({ error: 'agora unavailable' });
+    expect(u.exec.mock.calls.map(([, args]) => args[0])).toEqual(['status']);
+  });
+
+  it('releases a closed node\'s item, with a note, only while one of its sessions holds it', async () => {
+    const t = setup();
+    await t.monitor.poll();
+    await t.monitor.release(withItem(node('heron', 's-now', false), 'SymmakOS/bus#21'));
+    expect(t.calls('release')).toEqual([[expect.anything(), ['release', '--note', 'node closed by Tiller', '--', 'SymmakOS/bus#21'], { env: { BUS_SESSION: 's-now' }, timeoutMs: 15_000 }]]);
+    // PROJ-7's hold expired; PROJ-12 is ben's; otter holds nothing.
+    await t.monitor.release(withItem(node('heron', 's-now', false), 'PROJ-7'));
+    await t.monitor.release(withItem(node('heron', 's-now', false), 'PROJ-12'));
+    await t.monitor.release(withItem(node('otter', 'c1', false), 'SymmakOS/bus#21'));
+    expect(t.calls('release')).toHaveLength(1);
+  });
+
+  it('maps a card for the inspector, with its link, aliases for session ids and teammates\' text kept plain and short', async () => {
+    const t = setup();
+    await t.monitor.poll();
+    t.setCard(ok(JSON.stringify({
+      item: 'SymmakOS/bus#21', goal: { text: 'Ship\u001b[31m the poll', by: 'kevin/s-origin', at: '2026-11-01T10:00:00Z', offset: 1 },
+      status: { text: 'x'.repeat(5000), by: 'ben/y1', at: '2026-11-01T11:00:00Z', offset: 2 }, owner: 'kevin', move: 'agent',
+      holder: { id: 'kevin/s-origin', since: '2026-11-01T10:00:00Z', at: '2026-11-01T10:00:00Z', until: '2026-11-01T16:00:00Z' },
+      plan: { text: 'p', by: 'kevin/s-origin', at: '2026-11-01T10:00:00Z', offset: 3, steps: [{ done: true, text: 'read' }, { done: false, text: 'write' }] },
+      needs: [{ text: 'review?', by: 'kevin/s-origin', at: '2026-11-01T11:30:00Z', offset: 4 }, { bad: true }],
+      newest: { text: 'wiring the poll', by: 'kevin/s-origin', at: '2026-11-01T11:59:00Z', offset: 5 },
+      tokens: { in: 10, out: 20, cache_read: 30, cache_write: 40 }, decisions: null, links: null, done: null,
+    })));
+    t.results.link = ok('{"item":"SymmakOS/bus#21","url":"https://bus.example/#item:SymmakOS/bus#21"}\n');
+    const want = {
+      item: 'SymmakOS/bus#21', goal: 'Ship[31m the poll', status: 'x'.repeat(2000), owner: 'kevin', holder: 'kevin/heron', move: 'agent',
+      plan: [{ text: 'read', done: true }, { text: 'write', done: false }],
+      needs: [{ text: 'review?', by: 'kevin/heron', at: '2026-11-01T11:30:00Z' }],
+      newest: { text: 'wiring the poll', by: 'kevin/heron', at: '2026-11-01T11:59:00Z' },
+      tokens: { in: 10, out: 20, cacheRead: 30, cacheWrite: 40 }, link: 'https://bus.example/#item:SymmakOS/bus#21',
+    };
+    // The poll read this card for heron's needs; the version has not moved, so only link runs.
+    const before = t.cardCalls();
+    t.clock.now += 31_000;
+    expect(await t.monitor.card('SymmakOS/bus#21')).toEqual({ card: want });
+    expect(t.cardCalls()).toBe(before + 1);
+    expect(await t.monitor.card('SymmakOS/bus#21')).toEqual({ card: want });
+    expect(t.cardCalls()).toBe(before + 1);
+    expect(t.calls('link')).toEqual([[expect.anything(), ['link', '--json', 'SymmakOS/bus#21']]]);
+  });
+
+  it('refuses a bad item key without running agora, and reports a failed read', async () => {
+    const t = setup();
+    await t.monitor.poll();
+    const runs = t.exec.mock.calls.length;
+    expect(await t.monitor.card('-json')).toEqual({ error: expect.stringContaining('not an Agora item key') });
+    expect(t.exec.mock.calls.length).toBe(runs);
+    t.setCard(fail('agora card: no item PROJ-99'));
+    t.results.link = ok('{"url":"javascript:alert(1)"}');
+    expect(await t.monitor.card('PROJ-99')).toEqual({ error: 'agora card: no item PROJ-99' });
+    t.setCard(card(0));
+    expect(await t.monitor.card('PROJ-99')).toEqual({ card: { item: 'PROJ-99', needs: [] } }); // the javascript: link is dropped
+  });
 });
 
 describe('scheduling', () => {

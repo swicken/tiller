@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type Profile, harnessFor, isAgentKind, NEEDS_YOU_STATES, type Harness, type ArchivedNode, type Diff, type DigestItem, type Drain, type Transcript, type GitState, type ModEvent, type NodeKind, type NodeRecord, type NodeStatus, type NodeView, type Outcome, type Suggestion, type Effort, type Isolation, type Role, type Usage, type Worktree } from '../shared/protocol.js';
-import { AgoraMonitor } from './agora.js';
+import { AgoraMonitor, type AgoraNodeRef, type Exec } from './agora.js';
 import { loadConfig, type Config } from './config.js';
 import { UsageRegistry } from './usage.js';
 import { accountForProject, claudeConfigDir, claudeHomeOf, claudeHomes } from './claude-accounts.js';
@@ -114,7 +114,12 @@ export interface SpawnRequest {
   followup?: ArchivedNode;
   /** A Claude account name (home config claude.accounts); the human's root spawns only. Absent: a child's parent's, else by project. */
   account?: string;
+  /** An Agora work item key (validated by SPAWN_FIELDS) for an agent node; see claimFirst. */
+  item?: string;
 }
+
+/** The brief's first line for a Claude node spawned with an Agora item: the node's own claim, in case Tiller's cannot run (see docs/agora.md). */
+export const claimFirst = (item: string) => `Claim ${item} on the bus first: agora claim ${item}\n\n`;
 
 export interface ManagerOptions {
   /** Defaults to TL_HOME, then ~/.tiller. */
@@ -125,6 +130,8 @@ export interface ManagerOptions {
   path?: string;
   /** How long changeHarness waits for the old process to exit, and shutdown for its background work. Defaults to PtySession.terminate's. */
   terminateTimeoutMs?: number;
+  /** Runs agora; tests inject it. Defaults to the real CLI. */
+  agoraExec?: Exec;
 }
 
 export interface NotifyEvent { id: string; kind: 'done' | 'needsYou' | 'errored' | 'exited'; title: string; body?: string }
@@ -232,9 +239,14 @@ export class NodeManager extends EventEmitter {
     this.agora = new AgoraMonitor({
       path: this.path,
       config: () => loadConfig(null, this.home).agora,
-      nodes: () => this.registry.list().filter((n) => n.sessionId).map((n) => ({ id: n.id, sessionId: n.sessionId, previousSessions: n.previousSessions, live: !!this.runtimes.get(n.id)?.session })),
+      nodes: () => this.registry.list().filter((n) => n.sessionId).map((n) => this.agoraRef(n)),
       onState: (state) => this.emit('agora', state),
       onNode: (id) => this.emitNode(id),
+      exec: opts.agoraExec,
+      onClaimFailed: (id, text) => {
+        const parentId = this.registry.get(id)?.parentId;
+        if (parentId) deliver(this, DAEMON, parentId, text, { fromLabel: `tiller (agora claim for ${id})`, replyTo: null, about: [id] }).catch(logError);
+      },
     });
     mkdirSync(join(this.home, 'nodes'), { recursive: true, mode: 0o700 });
     chmodSync(this.home, 0o700); // mkdir's mode does not apply to a directory that already existed
@@ -414,6 +426,11 @@ export class NodeManager extends EventEmitter {
     if (!req.byHuman && req.parentId && this.runtimes.get(req.parentId)?.busy === 'changing harness') throw new Error('parent is changing harness');
     req = spawnTarget(req, req.parentId ? this.registry.get(req.parentId) : undefined);
     const adapter = isAgentKind(req.kind) ? adapterFor(req) : undefined;
+    if (req.item && !adapter) throw new Error('item is for agent nodes');
+    // Kept only while Agora is available. A Claude brief also starts with the node's own claim: Tiller's runs only once the
+    // session is on the bus, and a renewal by the same session is harmless when both run.
+    const agoraItem = req.item && this.agora.state.available ? req.item : undefined;
+    if (agoraItem && req.prompt && adapter?.id === 'claude') req = { ...req, prompt: claimFirst(agoraItem) + req.prompt };
     const from = req.fork ? await this.forkSource(req) : undefined;
     if (from) req = { ...req, cwd: from.cwd };
     const parentId = req.parentId ?? null, dir = this.projectDir(req);
@@ -438,7 +455,7 @@ export class NodeManager extends EventEmitter {
       base = await wt.pickBase(req.cwd, head, { requested: req.base, protected: protectedBranches, pattern: config.worktrees.taskBranch, title: req.title });
     }
     const rec = this.registry.create({ // the resolved fields, so restart keeps them
-      parentId, kind: req.kind, ...(req.harness ? { harness: req.harness } : {}), title: req.title, cwd: req.cwd,
+      parentId, kind: req.kind, ...(req.harness ? { harness: req.harness } : {}), ...(agoraItem ? { agoraItem } : {}), title: req.title, cwd: req.cwd,
       model, effort, ...(adapter ? { explicit } : {}), ...(account ? { account } : {}), permissionMode, role, profile, preset: req.preset,
       sessionId: adapter ? req.followup?.sessionId ?? randomUUID() : undefined,
       ...(adapter && adapter.id !== 'claude' && req.followup?.transcriptPath ? { transcriptPath: req.followup.transcriptPath } : {}),
@@ -764,11 +781,17 @@ export class NodeManager extends EventEmitter {
   closed(id: string, note?: string, fate: BranchFate = {}): void {
     this.logEvent(id, 'close', note ? { note } : {});
     const rec = this.registry.get(id), rt = this.runtimes.get(id);
+    // Only a close lets the item go: restart and handoff keep the node, and so its claim.
+    if (rec?.agoraItem) this.agora.release(this.agoraRef(rec)).catch(logError);
     // Every launch sets lastActiveAt; a node that never launched has no conversation (nor a session directory) to keep.
     if (rec && isAgentKind(rec.kind) && rec.lastActiveAt !== undefined) archiveNode(this.sessionDirOf(id), archivedOf(rec, rt?.status, rt?.outcome, this.rootIdOf(id), fate));
     if (rec?.parentId === null) markClosed(this.home, id);
     this.discard(id);
     this.emit('removed', id);
+  }
+
+  private agoraRef(n: NodeRecord): AgoraNodeRef {
+    return { id: n.id, sessionId: n.sessionId, previousSessions: n.previousSessions, live: !!this.runtimes.get(n.id)?.session, ...(n.agoraItem ? { item: n.agoraItem } : {}) };
   }
 
   /** Kill the node's process, if any, and forget it, freeing its maxWorking slot; returns the session it had. */
