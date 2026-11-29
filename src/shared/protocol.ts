@@ -261,7 +261,28 @@ export type AgoraClaimOutcome = 'claimed' | 'refused' | 'gave-up';
 
 export type AgoraState =
   | { available: false; reason: 'disabled' | 'not-installed' | 'no-daemon' | 'no-team' | 'error'; detail?: string }
-  | { available: true; member: string; connected: boolean };
+  | { available: true; member: string; connected: boolean; launcher?: AgoraLauncher; lead?: AgoraLead };
+
+/** Whether Agora's "agents on" and Assign launches go through Tiller (`tiller`, Tiller wrote launch.json), another command (`other`), or the desktop app (`none`). Absent until read. */
+export type AgoraLauncher = 'tiller' | 'other' | 'none';
+
+/** The member's lead (ADR 0033): `supported` false when the installed agora has no `lead` command; `holder` the alias holding it; `nodeId` the Tiller node whose session holds it. Absent unless the `agora.lead` flag is on. */
+export interface AgoraLead { supported: boolean; holder?: string; nodeId?: string }
+
+/** One row of the person's bus digest (`agora now --json`). `node` is the Tiller node whose session holds the item, when one does. Text is written by teammates and agents: plain text only. */
+export interface AgoraNowRow { item: string; kind: string; text: string; by?: string; at: string; node?: string }
+
+/** The person's bus digest, trimmed for the bus panel. `more` counts rows the digest held back per section. */
+export interface AgoraNow {
+  member: string;
+  asOf: string;
+  needs: AgoraNowRow[];
+  landed: AgoraNowRow[];
+  stuck: AgoraNowRow[];
+  moved: AgoraNowRow[];
+  who: { member: string; sessions: number; holds: string[] }[];
+  more: { needs: number; landed: number; stuck: number; moved: number; who: number };
+}
 
 /** One Agora work item's card, as Tiller shows it in the inspector. A trimmed view of `agora card --json`; text fields are written by teammates and agents, so render them as plain text. */
 export interface AgoraCard {
@@ -286,7 +307,7 @@ export interface AgoraCard {
 
 /** A Tiller node's session as Agora sees it. `alias` is `<member>/<name>` (e.g. "swicken/jay"); `item` is the work item it holds (e.g. "SymmakOS/agora#424"); `idle` is Agora's parked listener (absent when Agora lists no session for it, only a board entry); `queued`, bus messages waiting for it; `needs`, open needs on its held item (absent until read). `onBus: false` when the session is known to Tiller but not on the bus (an unwatched folder or no approvals), with no other fields. */
 export type AgoraNode =
-  | { onBus: true; alias: string; item?: string; idle?: boolean; queued: number; needs?: number }
+  | { onBus: true; alias: string; item?: string; idle?: boolean; queued: number; needs?: number; lead?: true }
   | { onBus: false };
 
 export interface SessionRecord { sessionId: string; harness: Harness; transcriptPath: string }
@@ -421,6 +442,9 @@ export type ServerMessage =
   | { t: 'snapshot'; nodes: NodeView[]; update?: UpdateStatus; usage?: Usage; usageSources?: UsageSource[]; dnd?: Dnd; drain?: Drain; sessionOrder?: string[]; agora?: AgoraState } // sessionOrder: root ids in tab order
   | { t: 'agora'; state: AgoraState }       // Agora became available or not, or its member/connection changed; node fields arrive on node updates
   | { t: 'agoraCard'; item: string; card?: AgoraCard; error?: string } // reply to an agoraCard request; error when Agora is unavailable or the read failed
+  | { t: 'agoraNow'; now: AgoraNow }        // the bus digest changed (broadcast while a client is connected and Agora is available), or a reply to agoraNowRefresh
+  | { t: 'agoraRouted'; item: string; ok: boolean; nodeId?: string; error?: string } // reply to agoraRoute
+  | { t: 'agoraLauncherSet'; ok: boolean; launcher?: AgoraLauncher; error?: string } // reply to agoraLauncher
   | { t: 'sessionOrder'; ids: string[] }    // the human rearranged the session tabs
   | { t: 'drain'; drain?: Drain }            // a restart started, progressed or ended waiting for agents
   | ({ t: 'dnd' } & Dnd)                     // do not disturb changed
@@ -459,6 +483,9 @@ export type ClientMessage =
   | { t: 'nativeNotifyResult'; requestId: string; ok: boolean; error?: string }
   | { t: 'usageRefresh' }                    // bounded local CLI discovery; never starts inference
   | { t: 'agoraCard'; item: string }         // read one Agora item's card (only answered while Agora is available)
+  | { t: 'agoraNowRefresh' }                 // read the bus digest now (answered with agoraNow)
+  | { t: 'agoraRoute'; item: string; note?: string; nodeId?: string; spawnUnder?: string } // hand a bus item to a node: message an existing node (nodeId) or spawn a Claude worker for it under a root (spawnUnder); exactly one
+  | { t: 'agoraLauncher'; enable: boolean }  // make Tiller Agora's launcher (writes launch.json, keeping a backup) or restore the previous launcher
   | { t: 'visibility'; focused: boolean }       // whether this client's window is in front; the daemon skips OS notifications for a node a focused client has selected
   | { t: 'attach'; id: string; cols: number; rows: number } // start receiving data; replies with a data message holding the serialized screen. id may be a shell stream id (shellStreamId), which starts the node's shell if it has none; detach, input and resize take one too
   | { t: 'detach'; id: string }
