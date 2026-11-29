@@ -515,6 +515,33 @@ describe('Agora row signals', () => {
     update(() => ({ agoraReveal: false }));
   });
 
+  it('marks the lead node with a lead chip naming the member’s lead, and no other node', () => {
+    applyServer({ t: 'snapshot', nodes: [a], agora: up });
+    const lead = row({ ...a, agora: { ...on, lead: true } });
+    expect(lead).toContain('<span role="note" class="count agora-lead" aria-label="Agora lead" title="swicken/lead: this node is your Agora lead">♛ lead</span>');
+    expect(row({ ...a, agora: on })).not.toContain('agora-lead');
+    applyServer({ t: 'agora', state: { available: false, reason: 'disabled' } });
+    expect(row({ ...a, agora: { ...on, lead: true } })).not.toContain('lead');
+  });
+
+  it('offers Bus in the footer only while Agora is available, and shows the panel in place of the tree', () => {
+    const footer = () => elements(find(Sidebar({ onSettings: () => {} }), (el) => el.type === 'footer')).filter((el) => el.type === 'button');
+    vi.stubGlobal('document', { activeElement: null });
+    for (const agora of [undefined, { available: false as const, reason: 'no-team' as const }]) {
+      applyServer({ t: 'snapshot', nodes: [a], ...(agora && { agora }) });
+      update(() => ({ busOpen: true }));
+      expect(footer().map((el) => el.props.children)).not.toContain('Bus');
+      expect(elements(Sidebar({ onSettings: () => {} })).some((el) => el.props.role === 'tree')).toBe(true);
+    }
+    applyServer({ t: 'snapshot', nodes: [a], agora: up });
+    update(() => ({ busOpen: false, historyOpen: true }));
+    footer().find((el) => el.props.children === 'Bus')!.props.onClick();
+    expect(getState()).toMatchObject({ busOpen: true, historyOpen: false });
+    expect(elements(Sidebar({ onSettings: () => {} })).some((el) => el.props.role === 'tree')).toBe(false);
+    vi.unstubAllGlobals();
+    update(() => ({ busOpen: false }));
+  });
+
   it('shows no row signals for a session that is not on the bus', () => {
     applyServer({ t: 'snapshot', nodes: [a], agora: up });
     expect(row({ ...a, agora: { onBus: false } })).toBe(row(a));
