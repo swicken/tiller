@@ -5,8 +5,25 @@ import { send } from '../conn';
 import { conversationRequested, conversationsRequested, getState, selectNode, toggleShowTools, transcriptRequested, useStore, viewArchived } from '../store';
 import { ConversationList, ConversationView, conversationTitle, type Choice } from './Conversations';
 import { ClampedText, Tools, When } from './parts';
+import { parseAgoraFrame, type BusMessage } from './agoraFrame';
+
+/** A message the Agora bus handed the agent: sender, UTC time, record ref and text, apart from the user's own turns. */
+function BusEntry({ m }: { m: BusMessage }) {
+  return (
+    <article className="entry bus" aria-label={`Agora message from ${m.sender}`}>
+      <header>
+        <span className="who">Agora · {m.sender}</span>
+        {m.ref && <span className="ref" title="Agora record">{m.ref}</span>}
+        <time>{m.at} UTC</time>
+      </header>
+      <ClampedText text={m.text} />
+    </article>
+  );
+}
 
 function Entry({ e, assistantName, showTools }: { e: TranscriptEntry; assistantName: string; showTools: boolean }) {
+  const bus = e.role === 'user' ? parseAgoraFrame(e.text) : null;
+  if (bus) return <>{bus.map((m, i) => <BusEntry key={i} m={m} />)}</>;
   return (
     <article className={`entry ${e.role}`}>
       <header>

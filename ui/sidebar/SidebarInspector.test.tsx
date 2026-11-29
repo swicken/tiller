@@ -12,6 +12,12 @@ vi.mock('react', async (original) => ({
   useLayoutEffect: (effect: () => (() => void) | undefined) => hooks.effects.push(effect),
 }));
 
+vi.mock('../conn', () => ({ send: vi.fn() }));
+vi.mock('../store', async (original) => {
+  const store = await original<typeof import('../store')>();
+  return { ...store, useStore: (select: (state: ReturnType<typeof store.getState>) => unknown) => select(store.getState()) };
+});
+
 let stored: Map<string, string>;
 beforeEach(() => {
   hooks.updates.length = 0;
