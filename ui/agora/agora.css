@@ -1,0 +1,22 @@
+/* Agora: the row's item chip and the inspector card. */
+.count.agora-item { border: 0; font: inherit; font-family: var(--mono); font-size: 10.5px; line-height: inherit; cursor: pointer; }
+.count.agora-item:hover { background: var(--hover); color: var(--fg); }
+.count.agora-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.agora-card { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 12px; scroll-margin-top: 8px; }
+.agora-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.agora-card[aria-busy='true'] > :not(.agora-card-bar) { opacity: 0.65; }
+.agora-card-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.agora-card-bar .inspector-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agora-card-bar a { color: var(--accent); font-size: 11px; }
+.agora-refresh { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--dim); }
+.agora-refresh:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+.agora-refresh:disabled { opacity: 0.5; }
+.agora-card h4 { margin: 10px 0 4px; font-size: 11px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: 0.04em; }
+.agora-goal { font-weight: 600; }
+.agora-plan, .agora-needs { margin: 0; padding: 0; list-style: none; }
+.agora-plan li { padding: 2px 0; }
+.agora-plan label { display: flex; gap: 6px; align-items: baseline; }
+.agora-plan li.done .inspector-text { color: var(--dim); text-decoration: line-through; }
+.agora-needs li { display: flex; flex-direction: column; gap: 1px; padding: 4px 0 4px 8px; border-left: 2px solid var(--needs); margin-bottom: 4px; }
+.agora-by { display: block; color: var(--dim); font-size: 11px; }

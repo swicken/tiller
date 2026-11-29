@@ -47,6 +47,7 @@ const clientMessage = z.discriminatedUnion('t', [
   z.object({ t: z.literal('nativeNotifyReady'), ok: z.boolean(), error: z.string().max(1000).optional() }),
   z.object({ t: z.literal('nativeNotifyResult'), requestId: id, ok: z.boolean(), error: z.string().max(1000).optional() }),
   z.object({ t: z.literal('usageRefresh') }),
+  z.object({ t: z.literal('agoraCard'), item: z.string().max(256) }),
   z.object({ t: z.literal('claudeAccounts') }),
   z.object({ t: z.literal('updateCheck') }),
   z.object({ t: z.literal('restartNow') }),
@@ -237,6 +238,7 @@ export async function startServer(manager: NodeManager, opts: { port?: number } 
         sendTo(c, { t: 'usageSources', sources: manager.usageRegistry.sources });
         return;
       case 'claudeAccounts': sendTo(c, { t: 'claudeAccounts', accounts: await accountViews(manager.home, manager.path) }); return;
+      case 'agoraCard': sendTo(c, { t: 'agoraCard', item: m.item, ...(await manager.agora.card(m.item)) }); return;
       case 'attach': {
         // Snapshot first, then subscribe, so live output is not also part of the snapshot. attach() resolves
         // and we add the client in the same tick, so no chunk can fall between the two.

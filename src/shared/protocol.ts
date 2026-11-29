@@ -156,6 +156,10 @@ export interface Pending {
 
 export interface NodeRecord {
   id: string;
+  /** The Agora work item this node was spawned for (e.g. "SymmakOS/agora#424"). Tiller claims it for the node's session once that session is on the bus, and releases it on close if the node still holds it. Absent when none was given or Agora is not present. */
+  agoraItem?: string;
+  /** How Tiller's one claim of agoraItem ended, and when: 'claimed' (or the node already held it), 'refused' (its parent was told) or 'gave-up' (the session never joined the bus). Once set, Tiller never claims for the node again, across daemon restarts. Absent until then. */
+  agoraClaim?: { outcome: AgoraClaimOutcome; at: number };
   parentId: string | null;
   kind: NodeKind;
   /** Which agent CLI runs the node. Absent on legacy records and terminals; an agent defaults to claude. */
@@ -252,9 +256,33 @@ export interface NodeView extends NodeRecord {
 }
 
 /** Whether Agora (the team bus) is usable from this machine. Every Agora feature in Tiller is off unless `available` is true: the `agora` CLI is on PATH, its daemon answers, and it is attached to a team. */
+/** How Tiller's claim of a node's Agora item ended (NodeRecord.agoraClaim). */
+export type AgoraClaimOutcome = 'claimed' | 'refused' | 'gave-up';
+
 export type AgoraState =
   | { available: false; reason: 'disabled' | 'not-installed' | 'no-daemon' | 'no-team' | 'error'; detail?: string }
   | { available: true; member: string; connected: boolean };
+
+/** One Agora work item's card, as Tiller shows it in the inspector. A trimmed view of `agora card --json`; text fields are written by teammates and agents, so render them as plain text. */
+export interface AgoraCard {
+  item: string;
+  goal?: string;
+  status?: string;
+  owner?: string;
+  /** Session alias holding it now, e.g. "swicken/jay". */
+  holder?: string;
+  /** Agora's next move: needs, review, stuck, agent, open or done. */
+  move?: string;
+  /** Plan steps in order. */
+  plan?: { text: string; done: boolean }[];
+  /** Open needs only. */
+  needs: { text: string; by: string; at: string }[];
+  /** The newest post on the item. */
+  newest?: { text: string; by: string; at: string };
+  tokens?: { in: number; out: number; cacheRead: number; cacheWrite: number };
+  /** The item's address in the team's web app (from `agora link`), when known. */
+  link?: string;
+}
 
 /** A Tiller node's session as Agora sees it. `alias` is `<member>/<name>` (e.g. "swicken/jay"); `item` is the work item it holds (e.g. "SymmakOS/agora#424"); `idle` is Agora's parked listener (absent when Agora lists no session for it, only a board entry); `queued`, bus messages waiting for it; `needs`, open needs on its held item (absent until read). `onBus: false` when the session is known to Tiller but not on the bus (an unwatched folder or no approvals), with no other fields. */
 export type AgoraNode =
@@ -392,6 +420,7 @@ export type ServerMessage =
   // nodes, like 'node' messages, omit prompt, pending.prompt and sessionHistory
   | { t: 'snapshot'; nodes: NodeView[]; update?: UpdateStatus; usage?: Usage; usageSources?: UsageSource[]; dnd?: Dnd; drain?: Drain; sessionOrder?: string[]; agora?: AgoraState } // sessionOrder: root ids in tab order
   | { t: 'agora'; state: AgoraState }       // Agora became available or not, or its member/connection changed; node fields arrive on node updates
+  | { t: 'agoraCard'; item: string; card?: AgoraCard; error?: string } // reply to an agoraCard request; error when Agora is unavailable or the read failed
   | { t: 'sessionOrder'; ids: string[] }    // the human rearranged the session tabs
   | { t: 'drain'; drain?: Drain }            // a restart started, progressed or ended waiting for agents
   | ({ t: 'dnd' } & Dnd)                     // do not disturb changed
@@ -429,6 +458,7 @@ export type ClientMessage =
   | { t: 'nativeNotifyReady'; ok: boolean; error?: string }
   | { t: 'nativeNotifyResult'; requestId: string; ok: boolean; error?: string }
   | { t: 'usageRefresh' }                    // bounded local CLI discovery; never starts inference
+  | { t: 'agoraCard'; item: string }         // read one Agora item's card (only answered while Agora is available)
   | { t: 'visibility'; focused: boolean }       // whether this client's window is in front; the daemon skips OS notifications for a node a focused client has selected
   | { t: 'attach'; id: string; cols: number; rows: number } // start receiving data; replies with a data message holding the serialized screen. id may be a shell stream id (shellStreamId), which starts the node's shell if it has none; detach, input and resize take one too
   | { t: 'detach'; id: string }

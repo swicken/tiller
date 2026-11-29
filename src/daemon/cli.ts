@@ -71,13 +71,15 @@ const usage = () => `tl: control tiller. With no arguments, start the daemon if 
   tl transcript <id> [--session SID]                  a live or closed node's conversation; SID picks one of its earlier sessions
   tl followup <id> --prompt P [--title T]             continue a closed node's session as a new node that starts on P
   tl spawn [--kind claude|agent|terminal] [--harness claude|pi|codex] --title T [--cwd PATH] [--prompt P] [--model M] [--effort low|medium|high|xhigh|max] [--permission-mode M] [--role orchestrator|worker|none] [--profile orchestrator|implementation|explorer|mechanical|reviewer] [--worktree [--base B]] [--preset NAME] [--request-id ID]
-           [--after ID,ID] [--after-success ID,ID] [--now] [--fork ID] [--account NAME]
+           [--after ID,ID] [--after-success ID,ID] [--now] [--fork ID] [--account NAME] [--item KEY]
                                                       --kind defaults to claude, or agent with --harness pi|codex or from a Pi or Codex agent; --cwd to here; --after / --after-success
                                                       arm the node until those finish a turn or report
                                                       succeeded; --now launches past daemon.maxWorking instead of queueing;
                                                       --fork starts from a copy of a live or closed node's conversation (cwd: its);
                                                       --base names the branch the worktree forks from and merges into;
                                                       --account picks a Claude account for a root node (human only; children inherit)
+                                                      --item names the Agora bus item the Claude node works on; Tiller claims it for
+                                                      the node's session and releases it when the node is closed (docs/agora.md)
   tl prompts                                          show the role prompt files and any override for this directory
   tl presets [--cwd P]                                list the spawn presets in effect for a directory and the file each comes from
   tl trust [--cwd P] | untrust [--cwd P]             allow or revoke repo setup/teardown and completion-gate commands (human only)
@@ -146,7 +148,7 @@ const { values: f, positionals: pos } = parseArgs({
     'permission-mode': { type: 'string' }, role: { type: 'string' }, profile: { type: 'string' }, harness: { type: 'string' }, new: { type: 'boolean' }, 'request-id': { type: 'string' }, force: { type: 'boolean' }, lines: { type: 'string' },
     worktree: { type: 'boolean' }, 'no-app': { type: 'boolean' }, since: { type: 'string' }, follow: { type: 'boolean' }, 'keep-branch': { type: 'boolean' }, discard: { type: 'boolean' }, detached: { type: 'boolean' }, check: { type: 'boolean' }, close: { type: 'boolean' }, 'when-idle': { type: 'boolean' }, stat: { type: 'boolean' }, preset: { type: 'string' },
     after: { type: 'string', multiple: true }, 'after-success': { type: 'string', multiple: true }, now: { type: 'boolean' },
-    fork: { type: 'string' }, root: { type: 'string' }, session: { type: 'string' }, base: { type: 'string' }, account: { type: 'string' },
+    fork: { type: 'string' }, root: { type: 'string' }, session: { type: 'string' }, base: { type: 'string' }, account: { type: 'string' }, item: { type: 'string' },
   },
 });
 /** `--after a,b --after c` as [a, b, c]; undefined when absent. */

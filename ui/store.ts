@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { AgoraState, ArchivedNode, ClaudeAccountView, Conversation, ConversationSummary, InstalledReleaseNotes, Diff, DigestItem, Dnd, Drain, ServerMessage, Transcript, UpdateStatus, Usage, UsageSource } from '../src/shared/protocol';
+import type { AgoraCard, AgoraState, ArchivedNode, ClaudeAccountView, Conversation, ConversationSummary, InstalledReleaseNotes, Diff, DigestItem, Dnd, Drain, ServerMessage, Transcript, UpdateStatus, Usage, UsageSource } from '../src/shared/protocol';
 import type { ReviewComment } from './diff';
 import { arrange, besideSession, pickInitial, rootOf } from './sidebar/sessions';
 import { insertSorted, type Nodes } from './sidebar/tree';
@@ -62,6 +62,10 @@ export interface State {
   usageSources?: UsageSource[];
   /** The Agora team bus as the daemon last reported it; absent from daemons without Agora support. Agora UI renders only when `available`. */
   agora?: AgoraState;
+  /** The last Agora card asked for; the card stays while a refresh is out (`loading`). */
+  agoraCard: { item: string; card?: AgoraCard; error?: string; loading?: boolean } | null;
+  /** An item chip asked for the selected node's card: the sidebar opens its details and the card scrolls into view, then clears this. */
+  agoraReveal: boolean;
   usageScanning?: boolean;
   /** Configured Claude accounts with their login state, as the last claudeAccounts reply gave them; absent until one arrives. */
   claudeAccounts?: ClaudeAccountView[];
@@ -102,6 +106,7 @@ let state: State = {
   nodes: {}, order: [], sessionOrder: [], selected: null, session: null, opened: [], collapsed: [], toasts: [], confirms: [], activity: [], activityOpen: false,
   connected: false, retry: 0, panel: stored, dialog: null, renaming: null, awaitSpawn: false, diffOpen: false, diff: null, comments: [],
   transcriptOpen: false, shellOpen: false, transcript: null, showTools: storedTools, conversations: null, conversation: null, historyOpen: false, history: [], archived: null, removals: 0,
+  agoraCard: null, agoraReveal: false,
 };
 const subs = new Set<() => void>();
 let toastSeq = 0;
@@ -166,6 +171,10 @@ export const conversationsRequested = (id: string) =>
 /** Note that a conversation was asked for; the caller sends the request. */
 export const conversationRequested = (id: string, peer?: string) =>
   update((s) => ({ conversation: s.conversation?.id === id && s.conversation.with === peer ? s.conversation : { id, with: peer } }));
+/** Note that `item`'s card was asked for; the caller sends the request. */
+export const agoraCardRequested = (item: string) =>
+  update((s) => ({ agoraCard: s.agoraCard?.item === item ? { ...s.agoraCard, loading: true } : { item, loading: true } }));
+export const agoraRevealed = () => update(() => ({ agoraReveal: false }));
 export const toggleHistory = () => update((s) => ({ historyOpen: !s.historyOpen }));
 export const viewArchived = (archived: ArchivedNode | null) => update(() => ({ archived }));
 export const addComment = (c: ReviewComment) => update((s) => ({ comments: [...s.comments, c] }));
@@ -185,6 +194,8 @@ function choose(s: State, nodes: Nodes, id: string | null): Partial<State> {
 }
 
 export const selectNode = (id: string) => update((s) => (s.nodes[id] ? { archived: null, ...choose(s, s.nodes, id) } : {}));
+/** Select `id` and show its Agora card in the details. */
+export const revealAgoraCard = (id: string) => update((s) => (s.nodes[id] ? { archived: null, agoraReveal: true, ...choose(s, s.nodes, id) } : {}));
 
 /** Put the session tabs in this order (root ids); the daemon's broadcast and a drag both land here, and a drag also sends it. */
 export const arrangeSessions = (ids: string[]) => update((s) => ({ sessionOrder: ids, order: arrange(s.nodes, s.order, ids) }));
@@ -217,6 +228,9 @@ export function applyServer(m: ServerMessage) {
       return update(() => ({ drain: m.drain }));
     case 'agora':
       return update(() => ({ agora: m.state }));
+    case 'agoraCard':
+      return update((s) => (s.agoraCard?.item !== m.item ? {}
+        : { agoraCard: m.card ? { item: m.item, card: m.card } : { item: m.item, error: m.error ?? 'No card in the reply' } }));
     case 'usageSources':
       return update(() => ({ usageSources: m.sources, usageScanning: false }));
     case 'usage':

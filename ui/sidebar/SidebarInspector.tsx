@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { isAgentKind, PROFILE_LABELS, profileFor, type AgoraState, type NodeView } from '../../src/shared/protocol';
 import { fmtTokens, shortModel } from '../../src/shared/format';
 import { CtxBar, DiffCounts, outcomeLabel, StateDot } from '../controls/Bits';
+import { AgoraCardView } from '../agora/AgoraCard';
 import { Icon } from '../controls/icons';
 import { accountMismatch, KIND_LABEL, kindTag, statusKind } from './tree';
 import { readPreference, useResizeHandle } from './useResizeHandle';
@@ -99,6 +100,7 @@ export function SidebarInspector({ node, agora, onClose }: { node: NodeView | nu
             {row('Queued', `${bus.queued} bus message${bus.queued === 1 ? '' : 's'}`)}
             {bus.idle !== undefined && row('Listener', bus.idle ? 'Idle (parked)' : 'Active')}
           </dl> : <p className="inspector-empty">Not on the bus</p>}
+          {bus.onBus && bus.item && <AgoraCardView item={bus.item} needs={bus.needs} />}
           <dl className="inspector-facts">
             {row('Member', bus.member)}
             {row('Connection', bus.connected ? 'Connected' : <span className="warn">Offline</span>)}

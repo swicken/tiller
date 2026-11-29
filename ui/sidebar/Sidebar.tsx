@@ -55,6 +55,10 @@ export function Sidebar({ onSettings }: { onSettings: () => void }) {
   const tabStop = rows.some((r) => r.node.id === selected) ? selected : rows[0]?.node.id;
   const history = useStore((s) => s.historyOpen);
   const panelOpen = useStore((s) => s.panel);
+  const revealCard = useStore((s) => s.agoraReveal);
+
+  // An item chip asked for the card: show the details, where the card scrolls itself into view.
+  useEffect(() => { if (revealCard && !detailsOpen) changeDetails(true); }, [revealCard]);
 
   useEffect(() => {
     if (restoreDetailsFocus.current) {

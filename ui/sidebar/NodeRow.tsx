@@ -7,10 +7,8 @@ import { Icon } from '../controls/icons';
 import { RenameInput } from '../controls/RenameInput';
 import { selectNode, toggleCollapsed, useStore } from '../store';
 import { isAgentKind, needsYou } from '../../src/shared/protocol';
+import { ItemChip, tail } from '../agora/ItemChip';
 import { accountMismatch, kindTag, KIND_LABEL, statusKind, type Row } from './tree';
-
-/** The last path segment of an Agora alias or item key: "swicken/jay" → "jay", "SymmakOS/agora#424" → "agora#424". */
-const tail = (key: string) => key.slice(key.lastIndexOf('/') + 1);
 
 export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
   const { node, depth, hasChildren, collapsed, descendants } = row;
@@ -63,7 +61,7 @@ export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
             {node.outcome.outcome === 'failed' ? outcome : `outcome ${outcome}`}</span>}
           {bus && <>
             <span role="note" className="count agora" aria-label={`Agora alias ${bus.alias}`} title={`Agora alias: ${bus.alias}`}>{tail(bus.alias)}</span>
-            {bus.item && <span role="note" className="count agora" aria-label={`Holds Agora item ${bus.item}`} title={`Holds Agora item: ${bus.item}`}>{tail(bus.item)}</span>}
+            {bus.item && <ItemChip nodeId={node.id} item={bus.item} />}
             {!!bus.needs && <span role="note" className="count warn" aria-label={`${bus.needs} open need${bus.needs === 1 ? '' : 's'} on ${bus.item ?? 'its item'}`}
               title={`Open needs on ${bus.item ?? 'its item'}: ${bus.needs}`}>{bus.needs} need{bus.needs === 1 ? '' : 's'}</span>}
             {bus.queued > 0 && <i role="img" className="agora-queued" aria-label={`${bus.queued} bus message${bus.queued === 1 ? '' : 's'} queued`}

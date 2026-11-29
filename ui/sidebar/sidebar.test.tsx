@@ -6,6 +6,7 @@ import { Sidebar, readSidebarDetails, saveSidebarDetails } from './Sidebar';
 import { SidebarInspector } from './SidebarInspector';
 import { App } from '../App';
 import { NodeRow } from './NodeRow';
+import { ItemChip } from '../agora/ItemChip';
 import { SessionSwitcher } from './SessionSwitcher';
 import { RenameInput } from '../controls/RenameInput';
 import { applyServer, getState, setRenaming, update } from '../store';
@@ -459,13 +460,59 @@ describe('Agora row signals', () => {
     applyServer({ t: 'snapshot', nodes: [a], agora: up });
     const html = row({ ...a, agora: on });
     expect(html).toContain('title="Agora alias: swicken/jay">jay</span>');
-    expect(html).toContain('title="Holds Agora item: SymmakOS/agora#424">agora#424</span>');
+    expect(html).toMatch(/<button type="button" class="count agora agora-item" aria-label="Agora item SymmakOS\/agora#424: show its card" title="Holds Agora item: SymmakOS\/agora#424. Click for its card">agora#424<\/button>/);
     expect(html).toContain('>3 needs</span>');
     expect(html).toContain('aria-label="2 bus messages queued"');
     const quiet = row({ ...a, agora: { onBus: true, alias: 'swicken/kay', item: 'github-intake', idle: true, queued: 0, needs: 0 } });
-    expect(quiet).toContain('>github-intake</span>');
+    expect(quiet).toContain('>github-intake</button>');
     expect(quiet).not.toContain('need');
     expect(quiet).not.toContain('agora-queued');
+  });
+
+  it('the item chip selects its node and reveals the card; Alt- or Cmd-click opens a known web link instead', () => {
+    const b = mk('b', null, 1);
+    applyServer({ t: 'snapshot', nodes: [a, { ...b, agora: on }], agora: up });
+    const ev = (mods: { altKey?: boolean; metaKey?: boolean } = {}) => ({ altKey: false, metaKey: false, stopPropagation: vi.fn(), preventDefault: vi.fn(), ...mods });
+    const chip = () => ItemChip({ nodeId: 'b', item: on.item });
+    update(() => ({ selected: 'a', agoraReveal: false }));
+    const plain = ev();
+    chip().props.onClick(plain);
+    expect(plain.stopPropagation).toHaveBeenCalled(); // the row's own click does not run as well
+    expect(getState()).toMatchObject({ selected: 'b', agoraReveal: true });
+
+    // Without a card the link is unknown, so Alt-click also shows the card.
+    update(() => ({ selected: 'a', agoraReveal: false }));
+    chip().props.onClick(ev({ altKey: true }));
+    expect(getState()).toMatchObject({ selected: 'b', agoraReveal: true });
+
+    const open = vi.fn();
+    vi.stubGlobal('window', { open });
+    update(() => ({ selected: 'a', agoraReveal: false, agoraCard: { item: on.item, card: { item: on.item, needs: [], link: 'https://agora.example/424' } } }));
+    expect(chip().props.title).toContain('Alt- or Cmd-click opens it');
+    chip().props.onClick(ev({ metaKey: true }));
+    chip().props.onKeyDown({ key: 'Enter', ...ev({ altKey: true }) });
+    expect(open.mock.calls).toEqual([['https://agora.example/424', '_blank', 'noopener,noreferrer'], ['https://agora.example/424', '_blank', 'noopener,noreferrer']]);
+    expect(getState()).toMatchObject({ selected: 'a', agoraReveal: false });
+
+    // A link that is not http(s) never opens; the chip shows the card instead.
+    update(() => ({ agoraCard: { item: on.item, card: { item: on.item, needs: [], link: 'javascript:alert(1)' } } }));
+    chip().props.onClick(ev({ altKey: true }));
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(getState().agoraReveal).toBe(true);
+    vi.unstubAllGlobals();
+    update(() => ({ agoraCard: null, agoraReveal: false }));
+  });
+
+  it('the sidebar opens its details when a chip asks for the card', () => {
+    hooks.effects.length = 0;
+    hooks.setOpen.mockClear();
+    update(() => ({ agoraReveal: true, historyOpen: false }));
+    vi.stubGlobal('document', { activeElement: null });
+    Sidebar({ onSettings: () => {} });
+    hooks.effects.forEach((fn) => fn());
+    expect(hooks.setOpen).toHaveBeenCalledWith(true);
+    vi.unstubAllGlobals();
+    update(() => ({ agoraReveal: false }));
   });
 
   it('shows no row signals for a session that is not on the bus', () => {
