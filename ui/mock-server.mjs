@@ -5,6 +5,8 @@
 // history, transcript, followup and spawn with fork answer from the fake archive below; tl-d and the archived "auth refactor" have two sessions.
 // conversations and conversation answer from the same tree (see conversationFor); tl-test and tl-ui exchange peer messages.
 // claudeAccounts answers with three accounts (one logged out); a root claude spawn takes its chosen or project-mapped account, children inherit it.
+// Agora (the team bus) is present by default: tiller, ui polish, tests (with open needs) and dotcms-core are on it, daemon is not.
+//   TL_MOCK_AGORA=offline keeps the bus but disconnected; TL_MOCK_AGORA=absent sends no Agora state or node fields, as a daemon without Agora.
 // spawn with isolation "worktree" fakes a worktree; a plain close of a worktree node whose title contains "dirty" is refused, as the daemon would.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -31,6 +33,9 @@ let updateStatus = updateScenario ? {
   ...(['current', 'restart'].includes(updateScenario) ? { sha: release.sha, currentVersion: release.tag, ...(updateScenario === 'current' ? { runtimeSha: release.sha } : {}) } : {}),
   ...(updateScenario === 'no-target' ? { eligible: false, target: undefined, releases: [], reason: 'No published stable releases.' } : {}),
 } : undefined;
+
+const agoraScenario = process.env.TL_MOCK_AGORA;
+const agora = agoraScenario === 'absent' ? undefined : { available: true, member: 'swicken', connected: agoraScenario !== 'offline', at: Date.now() };
 
 const now = Date.now();
 const accounts = [
@@ -77,6 +82,15 @@ add('dc-b', 'dc', 'build', '/Users/scott/code/dotcms-core', 'terminal', { ago: 3
 
 // Session 3: scratch work, idle.
 add('sc', null, 'scratch', '/tmp/scratch', 'claude', { ...HAIKU, state: 'done', ago: 3 * 3600_000, contextPct: 9, contextTokens: 18_000, contextWindow: 200_000, costUsd: 0.02, lastAssistantMessage: 'Done: wrote /tmp/scratch/out.csv with 120 rows.' });
+
+// Agora sessions, set only when the bus is present.
+if (agora) Object.entries({
+  tl: { onBus: true, alias: 'swicken/kay', item: 'github-intake', idle: false, queued: 0 },
+  'tl-ui': { onBus: true, alias: 'swicken/jay', item: 'SymmakOS/agora#424', idle: false, queued: 2, needs: 0 },
+  'tl-test': { onBus: true, alias: 'swicken/elle', item: 'SymmakOS/tiller#88', idle: true, queued: 0, needs: 3 },
+  'tl-d': { onBus: false },
+  dc: { onBus: true, alias: 'swicken/dee', idle: true, queued: 1 },
+}).forEach(([id, a]) => { nodes.get(id).agora = a; });
 
 const SCREENS = {
   claude: (n) => `\x1b[1;36m● ${n.title}\x1b[0m  \x1b[2m${n.cwd}\x1b[0m\r\n\r\n\x1b[2m> \x1b[0mplease keep going\r\n\r\n\x1b[32m✓\x1b[0m Read ui/store.ts\r\n\x1b[32m✓\x1b[0m Edit ui/NodeRow.tsx \x1b[2m(+24 -6)\x1b[0m\r\n\x1b[33m●\x1b[0m ${n.status.activity ?? 'Thinking…'}\r\n\r\n\x1b[2m╭────────────────────────────────────────────╮\r\n│\x1b[0m > \x1b[7m \x1b[0m                                         \x1b[2m│\r\n╰────────────────────────────────────────────╯\x1b[0m\r\n`,
@@ -229,7 +243,7 @@ wss.on('connection', (ws) => {
       if (m.t !== 'auth' || m.token !== 'mock') return ws.close();
       authed = true;
       clients.add(client);
-      send({ t: 'snapshot', nodes: [...nodes.values()], dnd, sessionOrder: tabOrder(), ...(updateStatus ? { update: updateStatus } : {}) });
+      send({ t: 'snapshot', nodes: [...nodes.values()], dnd, sessionOrder: tabOrder(), ...(agora && { agora }), ...(updateStatus ? { update: updateStatus } : {}) });
       if (!updateScenario) setTimeout(() => ws.readyState === 1 && send({ t: 'confirm', confirmId: 'c1', text: 'ui polish wants to close node "shell".\nIt has been idle for 40 minutes.' }), 15_000);
       return;
     }

@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { elements, type Element } from '../test-tree';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -8,7 +8,7 @@ import { App } from '../App';
 import { NodeRow } from './NodeRow';
 import { SessionSwitcher } from './SessionSwitcher';
 import { RenameInput } from '../controls/RenameInput';
-import { getState, setRenaming, update } from '../store';
+import { applyServer, getState, setRenaming, update } from '../store';
 import { send } from '../conn';
 import { mk } from '../fixtures';
 import type { NodeView } from '../../src/shared/protocol';
@@ -440,4 +440,44 @@ it('keeps Cmd+0 as the tree entry point without selecting or opening node action
   expect(getState().selected).toBe('child');
   expect(getState().dialog).toBeNull();
   vi.unstubAllGlobals();
+});
+
+describe('Agora row signals', () => {
+  const on = { onBus: true as const, alias: 'swicken/jay', item: 'SymmakOS/agora#424', idle: false, queued: 2, needs: 3 };
+  const row = (node: NodeView) => renderToStaticMarkup(<NodeRow row={{ node, depth: 0, hasChildren: false, collapsed: false, descendants: [], guides: [], last: true }} />);
+  const up = { available: true as const, member: 'swicken', connected: true, at: 0 };
+
+  it('renders nothing Agora, not even an empty signals line, while the bus is absent', () => {
+    for (const agora of [undefined, { available: false as const, reason: 'no-daemon' as const }]) {
+      applyServer({ t: 'snapshot', nodes: [a], ...(agora && { agora }) });
+      expect(row({ ...a, agora: on })).toBe(row(a));
+      expect(row({ ...a, agora: on })).not.toContain('row-signals');
+    }
+  });
+
+  it('shows the short alias and item with full keys in titles, the needs badge and the queued dot', () => {
+    applyServer({ t: 'snapshot', nodes: [a], agora: up });
+    const html = row({ ...a, agora: on });
+    expect(html).toContain('title="Agora alias: swicken/jay">jay</span>');
+    expect(html).toContain('title="Holds Agora item: SymmakOS/agora#424">agora#424</span>');
+    expect(html).toContain('>3 needs</span>');
+    expect(html).toContain('aria-label="2 bus messages queued"');
+    const quiet = row({ ...a, agora: { onBus: true, alias: 'swicken/kay', item: 'github-intake', idle: true, queued: 0, needs: 0 } });
+    expect(quiet).toContain('>github-intake</span>');
+    expect(quiet).not.toContain('need');
+    expect(quiet).not.toContain('agora-queued');
+  });
+
+  it('shows no row signals for a session that is not on the bus', () => {
+    applyServer({ t: 'snapshot', nodes: [a], agora: up });
+    expect(row({ ...a, agora: { onBus: false } })).toBe(row(a));
+  });
+
+  it('follows agora messages: the bus going away hides the signals again', () => {
+    applyServer({ t: 'snapshot', nodes: [a] });
+    applyServer({ t: 'agora', state: up });
+    expect(row({ ...a, agora: on })).toContain('>jay<');
+    applyServer({ t: 'agora', state: { available: false, reason: 'disabled' } });
+    expect(row({ ...a, agora: on })).not.toContain('jay');
+  });
 });
