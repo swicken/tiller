@@ -25,7 +25,7 @@ const Status = z.object({
   })).max(2000).nullish(),
 });
 type Status = z.infer<typeof Status>;
-/** `agora card --json <item>`: only the open needs (those no ✅ answered) matter here. */
+/** `agora card --json <item>`: `needs` is the open needs only (CardFold.CardAt moves settled, approved and changes-requested ones to their own lists). */
 const Card = z.object({ needs: z.array(z.unknown()).max(10_000).nullish() });
 
 export interface ExecResult { stdout: string; stderr: string; error?: Error & { code?: unknown; killed?: boolean } }

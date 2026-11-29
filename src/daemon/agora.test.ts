@@ -21,7 +21,12 @@ function binDir(): string {
 
 const ok = (stdout: string): ExecResult => ({ stdout, stderr: '' });
 const fail = (stderr: string): ExecResult => ({ stdout: '', stderr, error: Object.assign(new Error('Command failed'), { code: 1 }) });
-const card = (needs: number) => ok(JSON.stringify({ item: {}, needs: Array.from({ length: needs }, (_, i) => ({ text: `need ${i}` })) }));
+/** A card as `agora card --json` prints it (app.ItemCard from CardFold.CardAt): `needs` holds the open needs only; settled,
+ * approved and changes-requested needs are in their own lists and must not be counted. */
+const card = (needs: number) => ok(JSON.stringify({
+  item: {}, needs: Array.from({ length: needs }, (_, i) => ({ text: `need ${i}` })),
+  settled: [{ need: { text: 'answered' }, at: '2026-11-01T11:00:00Z' }], approved: [{ text: 'approved' }], changes: [{ text: 'changes asked' }],
+}));
 
 function setup({ path = binDir(), nodes = [] as AgoraNodeRef[], config = { enabled: 'auto', pollSeconds: 5 } as AgoraConfig } = {}) {
   let status = ok(FIXTURE);

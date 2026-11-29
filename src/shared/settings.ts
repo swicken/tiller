@@ -72,4 +72,6 @@ export const SETTINGS_FIELDS: SettingsField[] = [
   ...['needsYou', 'done', 'errored', 'exited', 'approval'].map(k => field(`notifications.kinds.${k}`, 'select', { options: ['banner', 'sound', 'silent'] })),
   field('notifications.treeDoneSummary', 'boolean'), field('notifications.quietHours', 'text'),
   ...['maxDepth', 'maxChildren', 'stallMinutes', 'maxMessagesPer10Min'].map(k => field(`limits.${k}`, 'number', { min: 0, integer: k !== 'stallMinutes' })),
+  // The stored value is "auto" or a JSON boolean; a form must save true and false as booleans, not strings.
+  field('agora.enabled', 'select', { options: ['auto', 'true', 'false'] }), field('agora.pollSeconds', 'number', { min: 0 }),
 ];
