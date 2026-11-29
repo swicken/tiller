@@ -247,7 +247,19 @@ export interface NodeView extends NodeRecord {
   shellReady?: true;
   /** On a root Claude node: the account a new session in its repository would run in now, when that differs from `account`; null for no account (Claude's default home). A new session is needed to switch. */
   repoAccount?: string | null;
+  /** The node's session on the Agora bus, when Agora is present and the session is on it (see AgoraState). Computed per poll, never persisted. */
+  agora?: AgoraNode;
 }
+
+/** Whether Agora (the team bus) is usable from this machine. Every Agora feature in Tiller is off unless `available` is true: the `agora` CLI is on PATH, its daemon answers, and it is attached to a team. */
+export type AgoraState =
+  | { available: false; reason: 'disabled' | 'not-installed' | 'no-daemon' | 'no-team' | 'error'; detail?: string }
+  | { available: true; member: string; connected: boolean; at: number };
+
+/** A Tiller node's session as Agora sees it. `alias` is `<member>/<name>` (e.g. "swicken/jay"); `item` is the work item it holds (e.g. "SymmakOS/agora#424"); `idle` is Agora's parked listener; `queued`, bus messages waiting for it; `needs`, open needs on its held item (absent until read). `onBus: false` when the session is known to Tiller but not on the bus (an unwatched folder or no approvals), with no other fields. */
+export type AgoraNode =
+  | { onBus: true; alias: string; item?: string; idle: boolean; queued: number; needs?: number }
+  | { onBus: false };
 
 export interface SessionRecord { sessionId: string; harness: Harness; transcriptPath: string }
 
@@ -378,7 +390,8 @@ export type ServerMessage =
   | { t: 'update'; update: UpdateStatus }
   | { t: 'claudeAccounts'; accounts: ClaudeAccountView[] } // reply to the claudeAccounts request
   // nodes, like 'node' messages, omit prompt, pending.prompt and sessionHistory
-  | { t: 'snapshot'; nodes: NodeView[]; update?: UpdateStatus; usage?: Usage; usageSources?: UsageSource[]; dnd?: Dnd; drain?: Drain; sessionOrder?: string[] } // sessionOrder: root ids in tab order
+  | { t: 'snapshot'; nodes: NodeView[]; update?: UpdateStatus; usage?: Usage; usageSources?: UsageSource[]; dnd?: Dnd; drain?: Drain; sessionOrder?: string[]; agora?: AgoraState } // sessionOrder: root ids in tab order
+  | { t: 'agora'; state: AgoraState }       // Agora became available or not, or its member/connection changed; node fields arrive on node updates
   | { t: 'sessionOrder'; ids: string[] }    // the human rearranged the session tabs
   | { t: 'drain'; drain?: Drain }            // a restart started, progressed or ended waiting for agents
   | ({ t: 'dnd' } & Dnd)                     // do not disturb changed
