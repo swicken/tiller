@@ -35,7 +35,7 @@ let updateStatus = updateScenario ? {
 } : undefined;
 
 const agoraScenario = process.env.TL_MOCK_AGORA;
-const agora = agoraScenario === 'absent' ? undefined : { available: true, member: 'swicken', connected: agoraScenario !== 'offline', at: Date.now() };
+const agora = agoraScenario === 'absent' ? undefined : { available: true, member: 'swicken', connected: agoraScenario !== 'offline' };
 
 const now = Date.now();
 const accounts = [

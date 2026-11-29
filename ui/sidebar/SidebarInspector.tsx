@@ -97,7 +97,7 @@ export function SidebarInspector({ node, agora, onClose }: { node: NodeView | nu
             {row('Item', bus.item ? <span className="inspector-path">{bus.item}</span> : 'None held')}
             {bus.item && row('Open needs', bus.needs === undefined ? 'Not read yet' : <span className={bus.needs ? 'warn' : undefined}>{bus.needs}</span>)}
             {row('Queued', `${bus.queued} bus message${bus.queued === 1 ? '' : 's'}`)}
-            {row('Listener', bus.idle ? 'Idle (parked)' : 'Active')}
+            {bus.idle !== undefined && row('Listener', bus.idle ? 'Idle (parked)' : 'Active')}
           </dl> : <p className="inspector-empty">Not on the bus</p>}
           <dl className="inspector-facts">
             {row('Member', bus.member)}

@@ -188,7 +188,7 @@ it('warns when the daemon reports the repository now uses another account, inclu
 });
 
 describe('Agora section', () => {
-  const up = { available: true as const, member: 'swicken', connected: true, at: 0 };
+  const up = { available: true as const, member: 'swicken', connected: true };
   const on = { onBus: true as const, alias: 'swicken/jay', item: 'SymmakOS/agora#424', idle: true, queued: 1, needs: 2 };
   type Props = Parameters<typeof SidebarInspector>[0];
   const withBus = (node: Props['node'], agora?: Props['agora']) => renderToStaticMarkup(<SidebarInspector node={node} agora={agora} onClose={() => {}} />);
@@ -204,6 +204,13 @@ describe('Agora section', () => {
     const output = withBus({ ...mk('a', null, 0), agora: on }, up);
     for (const text of ['<h3>Agora</h3>', 'swicken/jay', 'SymmakOS/agora#424', '<dt>Open needs</dt><dd><span class="warn">2</span>', '1 bus message<', 'Idle (parked)',
       '<dt>Member</dt><dd>swicken</dd>', '<dt>Connection</dt><dd>Connected</dd>']) expect(output).toContain(text);
+  });
+
+  it('leaves out the listener when Agora does not say whether the session is idle', () => {
+    const { idle: _idle, ...unknown } = on;
+    const output = withBus({ ...mk('a', null, 0), agora: unknown }, up);
+    expect(output).not.toContain('<dt>Listener</dt>');
+    expect(output).not.toContain('Active');
   });
 
   it('says offline when disconnected, and not on the bus for an off-bus session', () => {

@@ -445,7 +445,7 @@ it('keeps Cmd+0 as the tree entry point without selecting or opening node action
 describe('Agora row signals', () => {
   const on = { onBus: true as const, alias: 'swicken/jay', item: 'SymmakOS/agora#424', idle: false, queued: 2, needs: 3 };
   const row = (node: NodeView) => renderToStaticMarkup(<NodeRow row={{ node, depth: 0, hasChildren: false, collapsed: false, descendants: [], guides: [], last: true }} />);
-  const up = { available: true as const, member: 'swicken', connected: true, at: 0 };
+  const up = { available: true as const, member: 'swicken', connected: true };
 
   it('renders nothing Agora, not even an empty signals line, while the bus is absent', () => {
     for (const agora of [undefined, { available: false as const, reason: 'no-daemon' as const }]) {

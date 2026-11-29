@@ -254,11 +254,11 @@ export interface NodeView extends NodeRecord {
 /** Whether Agora (the team bus) is usable from this machine. Every Agora feature in Tiller is off unless `available` is true: the `agora` CLI is on PATH, its daemon answers, and it is attached to a team. */
 export type AgoraState =
   | { available: false; reason: 'disabled' | 'not-installed' | 'no-daemon' | 'no-team' | 'error'; detail?: string }
-  | { available: true; member: string; connected: boolean; at: number };
+  | { available: true; member: string; connected: boolean };
 
-/** A Tiller node's session as Agora sees it. `alias` is `<member>/<name>` (e.g. "swicken/jay"); `item` is the work item it holds (e.g. "SymmakOS/agora#424"); `idle` is Agora's parked listener; `queued`, bus messages waiting for it; `needs`, open needs on its held item (absent until read). `onBus: false` when the session is known to Tiller but not on the bus (an unwatched folder or no approvals), with no other fields. */
+/** A Tiller node's session as Agora sees it. `alias` is `<member>/<name>` (e.g. "swicken/jay"); `item` is the work item it holds (e.g. "SymmakOS/agora#424"); `idle` is Agora's parked listener (absent when Agora lists no session for it, only a board entry); `queued`, bus messages waiting for it; `needs`, open needs on its held item (absent until read). `onBus: false` when the session is known to Tiller but not on the bus (an unwatched folder or no approvals), with no other fields. */
 export type AgoraNode =
-  | { onBus: true; alias: string; item?: string; idle: boolean; queued: number; needs?: number }
+  | { onBus: true; alias: string; item?: string; idle?: boolean; queued: number; needs?: number }
   | { onBus: false };
 
 export interface SessionRecord { sessionId: string; harness: Harness; transcriptPath: string }

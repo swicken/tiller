@@ -137,11 +137,11 @@ export const ConfigFile = z.object({
     maxMessagesPer10Min: z.number().int().positive().optional(),
   }).strict().optional(),
   /**
-   * Home file only. Agora, the team bus (docs/agora.md). enabled: "auto" uses it when the `agora` CLI is on PATH; false never
-   * runs it. pollSeconds: how often `agora status` is read while it is available and a UI client is connected or a node is live.
+   * Home file only. Agora, the team bus (docs/agora.md). enabled: "auto" (or "on", true) uses it when the `agora` CLI is on
+   * PATH; "off" (or false) never runs it. Settings saves the words; JSON booleans keep working. pollSeconds: how often `agora status` is read while it is available and a UI client is connected or a node is live.
    */
   agora: z.object({
-    enabled: z.union([z.literal('auto'), z.boolean()]).optional(),
+    enabled: z.union([z.enum(['auto', 'on', 'off']), z.boolean()]).optional(),
     pollSeconds: z.number().positive().optional(),
   }).strict().optional(),
 }).strict();
