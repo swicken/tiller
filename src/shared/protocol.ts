@@ -258,7 +258,6 @@ export type AgoraState =
   | { available: false; reason: 'disabled' | 'not-installed' | 'no-daemon' | 'no-team' | 'error'; detail?: string }
   | { available: true; member: string; connected: boolean };
 
-/** A Tiller node's session as Agora sees it. `alias` is `<member>/<name>` (e.g. "swicken/jay"); `item` is the work item it holds (e.g. "SymmakOS/agora#424"); `idle` is Agora's parked listener (absent when Agora lists no session for it, only a board entry); `queued`, bus messages waiting for it; `needs`, open needs on its held item (absent until read). `onBus: false` when the session is known to Tiller but not on the bus (an unwatched folder or no approvals), with no other fields. */
 /** One Agora work item's card, as Tiller shows it in the inspector. A trimmed view of `agora card --json`; text fields are written by teammates and agents, so render them as plain text. */
 export interface AgoraCard {
   item: string;
@@ -280,6 +279,7 @@ export interface AgoraCard {
   link?: string;
 }
 
+/** A Tiller node's session as Agora sees it. `alias` is `<member>/<name>` (e.g. "swicken/jay"); `item` is the work item it holds (e.g. "SymmakOS/agora#424"); `idle` is Agora's parked listener (absent when Agora lists no session for it, only a board entry); `queued`, bus messages waiting for it; `needs`, open needs on its held item (absent until read). `onBus: false` when the session is known to Tiller but not on the bus (an unwatched folder or no approvals), with no other fields. */
 export type AgoraNode =
   | { onBus: true; alias: string; item?: string; idle?: boolean; queued: number; needs?: number }
   | { onBus: false };
