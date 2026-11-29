@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -617,10 +617,37 @@ describe('launcher', () => {
     expect(t.monitor.state).toEqual({ available: false, reason: 'disabled' });
   });
 
-  it('finds Agora\'s directory as its daemon does', () => {
-    expect(launchDir({ BUS_SOCKET: '/s/bus/d.sock', XDG_RUNTIME_DIR: '/x' })).toBe('/s/bus');
-    expect(launchDir({ XDG_RUNTIME_DIR: '/x' })).toBe('/x/bus');
-    expect(launchDir({ TMPDIR: '/t/' })).toBe(`/t/bus-${process.getuid!()}`);
+  it('finds the socket folder for an agora that keeps its state there', () => {
+    const home = binDir();
+    expect(launchDir({ HOME: home, BUS_SOCKET: '/s/bus/d.sock', XDG_RUNTIME_DIR: '/x' })).toBe('/s/bus');
+    expect(launchDir({ HOME: home, XDG_RUNTIME_DIR: '/x' })).toBe('/x/bus');
+    expect(launchDir({ HOME: home, TMPDIR: '/t/' })).toBe(`/t/bus-${process.getuid!()}`);
+  });
+
+  it('finds the state folder once the daemon uses it: team.json or the state-copied mark there (ADR 0084)', () => {
+    const home = binDir(), env = { HOME: home, XDG_CONFIG_HOME: join(home, 'xdg'), TMPDIR: '/t' };
+    const state = process.platform === 'darwin' ? join(home, 'Library', 'Application Support', 'agora') : join(home, 'xdg', 'agora');
+    mkdirSync(state, { recursive: true });
+    expect(launchDir(env)).toBe(`/t/bus-${process.getuid!()}`); // made, but not yet used
+    writeFileSync(join(state, 'state-copied'), '');
+    expect(launchDir(env)).toBe(state);
+    rmSync(join(state, 'state-copied'));
+    writeFileSync(join(state, 'team.json'), '{}');
+    expect(launchDir(env)).toBe(state);
+    // A dev daemon on its own socket keeps its state in the socket folder.
+    expect(launchDir({ ...env, BUS_SOCKET: '/dev/bus/d.sock' })).toBe('/dev/bus');
+  });
+
+  it('honours BUS_STATE_DIR once it is in use, and keeps the backup beside the file it changes', async () => {
+    const state = binDir(), env = { HOME: binDir(), BUS_STATE_DIR: state, BUS_SOCKET: '/dev/bus/d.sock' };
+    expect(launchDir(env)).toBe('/dev/bus');
+    writeFileSync(join(state, 'team.json'), '{}');
+    expect(launchDir(env)).toBe(state);
+    const t = setup({ launchDir: launchDir(env) });
+    await t.monitor.poll();
+    writeFileSync(launch(state), '{"command":["my-term"]}');
+    expect(t.monitor.setLauncher(true)).toEqual({ ok: true, launcher: 'tiller' });
+    expect(readFileSync(join(state, BACKUP_FILE), 'utf8')).toBe('{"command":["my-term"]}');
   });
 });
 
