@@ -30,7 +30,7 @@ function setup(holds: Record<string, string[]> = {}, claim: ExecResult = ok('cla
   };
   const exec = vi.fn(async (_file: string, args: string[], _opts?: { env?: Record<string, string> }) =>
     (args[0] === 'status' ? status() : args[0] === 'claim' ? claim : ok('')));
-  const make = () => new NodeManager({ home: join(home, 'tl'), shell: '/bin/sh', path: `${bin}:/usr/bin:/bin`, agoraExec: exec });
+  const make = () => new NodeManager({ home: join(home, 'tl'), shell: '/bin/sh', path: `${bin}:/usr/bin:/bin`, agoraExec: exec, agoraLaunchDir: bin });
   m = make();
   return {
     m, exec, calls: (cmd: string) => exec.mock.calls.filter(([, args]) => args[0] === cmd),
@@ -108,4 +108,42 @@ it('claims once across a daemon restart: a claimed or refused node is not claime
   await new Promise((r) => setTimeout(r, 50));
   expect(t.calls('claim')).toHaveLength(1);
   expect(log.mock.calls.filter(([id, kind]) => id === parent.id && kind === 'send')).toEqual([]);
+});
+
+it('routes a bus item to a node as a message, or spawns a worker for it under a root', async () => {
+  const t = setup();
+  const root = await t.m.spawn({ kind: 'claude', title: 'root', cwd: home, byHuman: true });
+  expect(await t.m.routeAgora({ item: ITEM, nodeId: root.id })).toEqual({ ok: false, error: 'agora unavailable' });
+  await t.m.agora.poll();
+  const log = vi.spyOn(t.m, 'logEvent');
+  expect(await t.m.routeAgora({ item: ITEM, note: 'review the poll', nodeId: root.id })).toEqual({ ok: true, nodeId: root.id });
+  expect(log.mock.calls.find(([id, kind]) => id === root.id && kind === 'send')?.[2]).toMatchObject({ from: 'human', text: `Bus item ${ITEM}: review the poll. Run \`agora card ${ITEM}\`.` });
+
+  const r = await t.m.routeAgora({ item: ITEM, spawnUnder: root.id });
+  expect(r).toEqual({ ok: true, nodeId: expect.any(String) });
+  const kid = t.m.registry.get(r.nodeId!)!;
+  expect(kid).toMatchObject({ parentId: root.id, kind: 'claude', agoraItem: ITEM, title: ITEM });
+  expect(kid.prompt).toContain(`Work on bus item ${ITEM}.`);
+
+  expect(await t.m.routeAgora({ item: '-json', nodeId: root.id })).toMatchObject({ ok: false, error: expect.stringContaining('not an Agora item key') });
+  expect(await t.m.routeAgora({ item: ITEM })).toEqual({ ok: false, error: 'give exactly one of nodeId and spawnUnder' });
+  expect(await t.m.routeAgora({ item: ITEM, nodeId: root.id, spawnUnder: root.id })).toEqual({ ok: false, error: 'give exactly one of nodeId and spawnUnder' });
+  expect(await t.m.routeAgora({ item: ITEM, spawnUnder: kid.id })).toEqual({ ok: false, error: `no root node ${kid.id}` });
+  expect(await t.m.routeAgora({ item: ITEM, nodeId: 'n-nope' })).toEqual({ ok: false, error: 'no agent node n-nope' });
+});
+
+it('the root takes the lead with agora.lead on, and closing it releases the lead', async () => {
+  const t = setup();
+  writeFileSync(join(home, 'tl', 'config.json'), JSON.stringify({ agora: { lead: true } }));
+  t.exec.mockImplementation(async (_file: string, args: string[]) => {
+    if (args[0] === 'lead') return args[1] === '--who' ? { stdout: '', stderr: 'agora lead: not on the bus', error: Object.assign(new Error('exit 2'), { code: 2 }) } : ok('');
+    return args[0] === 'status' ? ok(JSON.stringify({ team: { member: 'kevin', connected: true, channels: [], board: [] }, sessions: m!.registry.list().filter((n) => n.sessionId).map((n) => ({ Name: n.id, Conversation: n.sessionId, Origin: n.sessionId, NoApprovals: false, Listening: false, Queued: 0, Watched: true })) })) : ok('');
+  });
+  const root = await t.m.spawn({ kind: 'claude', title: 'root', cwd: home, byHuman: true });
+  const sid = t.m.registry.get(root.id)!.sessionId!;
+  await t.m.agora.poll();
+  expect(t.calls('lead').map(([, a, o]) => [a, o?.env])).toEqual([[['lead', '--who'], undefined], [['lead'], { BUS_SESSION: sid }]]);
+  expect(t.m.view(root.id)!.agora).toMatchObject({ lead: true });
+  await t.m.close(root.id, true);
+  await expect.poll(() => t.calls('lead').at(-1)?.[1]).toEqual(['lead', '--release']);
 });

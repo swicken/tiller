@@ -3,9 +3,11 @@ import { EventEmitter } from 'node:events';
 import { stripVTControlCharacters } from 'node:util';
 import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type Profile, harnessFor, isAgentKind, NEEDS_YOU_STATES, type Harness, type ArchivedNode, type Diff, type DigestItem, type Drain, type Transcript, type GitState, type ModEvent, type NodeKind, type NodeRecord, type NodeStatus, type NodeView, type Outcome, type Suggestion, type Effort, type Isolation, type Role, type Usage, type Worktree } from '../shared/protocol.js';
-import { AgoraMonitor, type AgoraNodeRef, type Exec } from './agora.js';
+import { AgoraMonitor, ITEM_ERROR, UNAVAILABLE, validItem, type AgoraNodeRef, type Exec } from './agora.js';
+import { tillerCommand } from './agora-launcher.js';
 import { loadConfig, type Config } from './config.js';
 import { UsageRegistry } from './usage.js';
 import { accountForProject, claudeConfigDir, claudeHomeOf, claudeHomes } from './claude-accounts.js';
@@ -132,6 +134,8 @@ export interface ManagerOptions {
   terminateTimeoutMs?: number;
   /** Runs agora; tests inject it. Defaults to the real CLI. */
   agoraExec?: Exec;
+  /** Agora's daemon directory, holding launch.json; tests inject it. Defaults to Agora's own. */
+  agoraLaunchDir?: string;
 }
 
 export interface NotifyEvent { id: string; kind: 'done' | 'needsYou' | 'errored' | 'exited'; title: string; body?: string }
@@ -187,7 +191,8 @@ export interface NodeRuntime {
  *   'notify'  (n: NotifyEvent)
  *   'usage'   (u: Usage)                  a node reported account-level rate limits
  *   'sessionOrder' (ids: string[])       the human rearranged the session tabs
- *   'agora'   (s: AgoraState)            Agora became available or not, or its member or connection changed
+ *   'agora'   (s: AgoraState)            Agora became available or not, or its member, connection, launcher or lead changed
+ *   'agoraNow' (now: AgoraNow)           the bus digest changed (read only while a UI client is connected)
  */
 export class NodeManager extends EventEmitter {
   readonly home: string;
@@ -243,6 +248,10 @@ export class NodeManager extends EventEmitter {
       onState: (state) => this.emit('agora', state),
       onNode: (id) => this.emitNode(id),
       exec: opts.agoraExec,
+      onNow: (now) => this.emit('agoraNow', now),
+      leadFile: join(this.home, 'agora-lead.json'),
+      launchDir: opts.agoraLaunchDir,
+      launchCommand: tillerCommand(fileURLToPath(new URL('../../bin/tl', import.meta.url)), this.home, this.path),
       onClaim: (id, outcome) => { if (this.registry.get(id)) this.registry.update(id, { agoraClaim: { outcome, at: Date.now() } }); },
       onClaimFailed: (id, text) => {
         const parentId = this.registry.get(id)?.parentId;
@@ -785,6 +794,7 @@ export class NodeManager extends EventEmitter {
     const rec = this.registry.get(id), rt = this.runtimes.get(id);
     // Only a close lets the item go: restart and handoff keep the node, and so its claim.
     if (rec?.agoraItem) this.agora.release(this.agoraRef(rec)).catch(logError);
+    this.agora.releaseLead(id).catch(logError);
     // Every launch sets lastActiveAt; a node that never launched has no conversation (nor a session directory) to keep.
     if (rec && isAgentKind(rec.kind) && rec.lastActiveAt !== undefined) archiveNode(this.sessionDirOf(id), archivedOf(rec, rt?.status, rt?.outcome, this.rootIdOf(id), fate));
     if (rec?.parentId === null) markClosed(this.home, id);
@@ -793,7 +803,34 @@ export class NodeManager extends EventEmitter {
   }
 
   private agoraRef(n: NodeRecord): AgoraNodeRef {
-    return { id: n.id, sessionId: n.sessionId, previousSessions: n.previousSessions, live: !!this.runtimes.get(n.id)?.session, ...(n.agoraItem ? { item: n.agoraItem } : {}), ...(n.agoraClaim ? { claim: n.agoraClaim.outcome } : {}) };
+    return { id: n.id, sessionId: n.sessionId, previousSessions: n.previousSessions, live: !!this.runtimes.get(n.id)?.session, ...(n.agoraItem ? { item: n.agoraItem } : {}), ...(n.agoraClaim ? { claim: n.agoraClaim.outcome } : {}), ...(!n.parentId && isAgentKind(n.kind) && harnessFor(n) === 'claude' ? { root: true } : {}) };
+  }
+
+  /**
+   * Hand a bus item to a node (the bus panel's Route): message an existing node (`nodeId`), or spawn a Claude worker for it
+   * under a root (`spawnUnder`), with `item` set so Tiller claims it for the worker. Only while Agora is available.
+   */
+  async routeAgora(req: { item: string; note?: string; nodeId?: string; spawnUnder?: string }): Promise<{ ok: boolean; nodeId?: string; error?: string }> {
+    const { item, nodeId, spawnUnder } = req;
+    if (!this.agora.state.available) return { ok: false, error: UNAVAILABLE };
+    if (!validItem(item)) return { ok: false, error: ITEM_ERROR };
+    if (!nodeId === !spawnUnder) return { ok: false, error: 'give exactly one of nodeId and spawnUnder' };
+    const what = req.note?.trim() || this.agora.needText(item);
+    if (nodeId) {
+      const target = this.registry.get(nodeId);
+      if (!target || !isAgentKind(target.kind)) return { ok: false, error: `no agent node ${nodeId}` };
+      const r = await deliver(this, HUMAN, nodeId, `Bus item ${item}${what ? `: ${what}` : ''}. Run \`agora card ${item}\`.`);
+      return r.outcome === 'delivered' || r.outcome === 'queued' ? { ok: true, nodeId } : { ok: false, nodeId, error: r.detail ?? r.outcome };
+    }
+    const root = this.registry.get(spawnUnder!);
+    if (!root || root.parentId) return { ok: false, error: `no root node ${spawnUnder}` };
+    try {
+      const view = await this.spawn({
+        kind: 'claude', parentId: root.id, title: item, cwd: root.cwd, item, byHuman: true,
+        prompt: `Work on bus item ${item}${what ? `: ${what}` : ''}.\n\nRun \`agora card ${item}\` for its goal, plan and open needs, post progress to the item as you go, and report what you did.`,
+      });
+      return { ok: true, nodeId: view.id };
+    } catch (e) { return { ok: false, error: (e as Error).message }; }
   }
 
   /** Kill the node's process, if any, and forget it, freeing its maxWorking slot; returns the session it had. */

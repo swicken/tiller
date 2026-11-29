@@ -62,6 +62,7 @@ The layer column says where a key may be set: "project, home" means either file,
 | `limits.maxMessagesPer10Min` | positive integer | `20` | project, home | Messages one node may send another in 10 minutes before further sends are refused as a likely loop. |
 | `agora.enabled` | `"auto"`, `"on"`, `"off"` (or `true`, `false`) | `"auto"` | home | Whether Tiller reads Agora, the team bus. `"auto"` and `"on"` (or `true`) use it when the `agora` CLI is on PATH, its daemon answers and it is attached to a team; `"off"` (or `false`) never runs `agora`. The Settings API saves the words. See [Agora](agora.md). |
 | `agora.pollSeconds` | positive number | `5` | home | How often `agora status --json` is read while Agora is available and a UI client is connected or a node is live. |
+| `agora.lead` | boolean | `false` | home | Whether the first live root Claude node takes the member's lead on the bus (`agora lead`). See [Agora](agora.md#lead). |
 
 For notification levels, `sound` is a banner with a sound and `silent` sends nothing. The behaviour each key controls is described in the topic documents: [agent-roles.md](agent-roles.md) for roles, the gate and the spawn limits, [worktrees.md](worktrees.md) for the worktree keys and merge approval, [sessions.md](sessions.md) for resume, retention and the digest, [messaging.md](messaging.md) for the message limit and the working cap, and [frontends.md](frontends.md) for notifications.
 

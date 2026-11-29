@@ -1,9 +1,10 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AgoraState } from '../shared/protocol.js';
+import type { AgoraNow, AgoraState } from '../shared/protocol.js';
 import { AgoraMonitor, agoraEnv, validItem, type AgoraConfig, type AgoraNodeRef, type ExecResult } from './agora.js';
+import { BACKUP_FILE, launchDir, readLauncher } from './agora-launcher.js';
 
 /** Agora's status testdata (internal/daemon/testdata/status.json), plus session s-now (origin s-origin) holding SymmakOS/bus#21. */
 const FIXTURE = readFileSync(new URL('./agora.fixture.json', import.meta.url), 'utf8');
@@ -28,24 +29,36 @@ const card = (needs: number) => ok(JSON.stringify({
   settled: [{ need: { text: 'answered' }, at: '2026-11-01T11:00:00Z' }], approved: [{ text: 'approved' }], changes: [{ text: 'changes asked' }],
 }));
 
-function setup({ path = binDir(), nodes = [] as AgoraNodeRef[], config = { enabled: 'auto', pollSeconds: 5 } as AgoraConfig } = {}) {
+/** `agora now --json` as it prints it (trimmed): rows by section, `more` per section, and session ids' aliases in `names`. */
+const NOW_JSON = {
+  member: 'kevin', asOf: '2026-11-01T12:00:00Z', seen: '2026-11-01T10:00:00Z', since: '2026-11-01T10:00:00Z',
+  needs: { rows: [{ item: 'SymmakOS/bus#21', kind: 'need', text: 'review the poll?', by: 'kevin/s-origin', at: '2026-11-01T11:30:00Z' }, { item: 'PROJ-12', kind: 'nobody', text: 'nobody is on it', at: '2026-11-01T11:00:00Z' }], more: 3 },
+  landed: { rows: [{ item: 'PROJ-7', kind: 'done', text: 'merged\u001b[0m', by: 'github/app', at: '2026-11-01T11:10:00Z' }], more: 0 },
+  stuck: { rows: null, more: 0 },
+  moved: 'not a section',
+  who: { rows: [{ member: 'kevin', sessions: 2, holds: ['SymmakOS/bus#21'], latest: { item: 'SymmakOS/bus#21', text: 'x', at: '2026-11-01T11:59:00Z' } }, { member: 'ben' }], more: 0 },
+  names: { 'kevin/s-origin': 'kevin/heron' },
+};
+
+function setup({ path = binDir(), nodes = [] as AgoraNodeRef[], config = { enabled: 'auto', pollSeconds: 5 } as AgoraConfig, launchDir = binDir(), leadFile = undefined as string | undefined, launchCommand = ['/usr/bin/env', 'TL_HOME=/h', '/repo/bin/tl', 'agora-launch'] } = {}) {
   let status = ok(FIXTURE);
   let cardResult = card(2);
   const clock = { now: NOW };
   const states: AgoraState[] = [], changed: string[] = [], logs: string[] = [], claimFailed: [string, string][] = [];
   /** What claim, release and link print; status and card have their own setters. */
-  const results: Record<string, ExecResult> = { claim: ok('claimed\n'), release: ok('released\n'), link: ok('{"item":"x","url":"https://bus.example/#item:x"}\n') };
+  const results: Record<string, ExecResult> = { claim: ok('claimed\n'), release: ok('released\n'), link: ok('{"item":"x","url":"https://bus.example/#item:x"}\n'), now: ok(JSON.stringify(NOW_JSON)), lead: ok('you are the lead until 16:00\n') };
+  const nows: AgoraNow[] = [];
   const exec = vi.fn(async (_file: string, args: string[], _opts?: { env?: Record<string, string>; timeoutMs?: number }) =>
     (args[0] === 'card' ? cardResult : results[args[0]!] ?? status));
   const monitor = new AgoraMonitor({
-    path, config: () => config, nodes: () => nodes, exec, now: () => clock.now, log: (l) => logs.push(l),
+    path, config: () => config, nodes: () => nodes, exec, now: () => clock.now, log: (l) => logs.push(l), launchDir, leadFile, launchCommand, onNow: (n) => nows.push(n),
     onState: (s) => states.push(s), onNode: (id) => changed.push(id), onClaimFailed: (id, text) => claimFailed.push([id, text]),
     // As the manager persists it on the node's record.
     onClaim: (id, outcome) => { const n = nodes.find((x) => x.id === id); if (n) n.claim = outcome; },
   });
   monitor.viewers = () => true;
   return {
-    monitor, exec, states, changed, logs, clock, config, results, claimFailed,
+    monitor, exec, states, changed, logs, clock, config, results, claimFailed, nows, launchDir,
     calls: (cmd: string) => exec.mock.calls.filter(([, args]) => args[0] === cmd),
     setStatus: (r: ExecResult) => { status = r; },
     setCard: (r: ExecResult) => { cardResult = r; },
@@ -66,7 +79,7 @@ it('maps agora status to the bus state and each node\'s session', async () => {
   const t = setup({ nodes });
   await t.monitor.poll();
   expect(t.exec).toHaveBeenCalledWith(expect.stringMatching(/agora$/), ['status', '--json']);
-  expect(t.monitor.state).toEqual({ available: true, member: 'kevin', connected: true });
+  expect(t.monitor.state).toEqual({ available: true, member: 'kevin', connected: true, launcher: 'none' });
   // PROJ-7's hold expired at 11:00, so the held item is the next one.
   expect(t.monitor.node('heron')).toEqual({ onBus: true, alias: 'kevin/heron', item: 'SymmakOS/bus#21', idle: false, queued: 3, needs: 2 });
   expect(t.monitor.node('resumed')).toEqual({ onBus: true, alias: 'kevin/otter', idle: true, queued: 0 });
@@ -421,7 +434,7 @@ describe('scheduling', () => {
     vi.useFakeTimers({ now: NOW });
     let viewers = true;
     const exec = vi.fn(async (_file: string, args: string[]) => (args[0] === 'card' ? card(0) : status));
-    const monitor = new AgoraMonitor({ path: binDir(), config: () => ({ enabled: 'auto', pollSeconds: 5 }), nodes: () => nodes, exec, onState: () => {}, onNode: () => {}, onClaim: () => {}, log: () => {} });
+    const monitor = new AgoraMonitor({ path: binDir(), launchDir: binDir(), config: () => ({ enabled: 'auto', pollSeconds: 5 }), nodes: () => nodes, exec, onState: () => {}, onNode: () => {}, onClaim: () => {}, log: () => {} });
     monitor.viewers = () => viewers;
     const polls = () => exec.mock.calls.filter(([, args]) => args[0] === 'status').length;
     return { monitor, polls, leave: () => { viewers = false; } };
@@ -470,5 +483,235 @@ describe('scheduling', () => {
     t.monitor.stop();
     await vi.advanceTimersByTimeAsync(600_000);
     expect(t.polls()).toBe(2);
+  });
+});
+
+describe('digest', () => {
+  it('maps agora now to the bus panel, names the live node holding each item, and keeps text plain', async () => {
+    const t = setup({ nodes: [node('heron', 's-now')] });
+    await t.monitor.poll();
+    expect(t.calls('now')).toEqual([[expect.anything(), ['now', '--json']]]);
+    expect(t.nows).toEqual([{
+      member: 'kevin', asOf: '2026-11-01T12:00:00Z',
+      needs: [
+        { item: 'SymmakOS/bus#21', kind: 'need', text: 'review the poll?', by: 'kevin/heron', at: '2026-11-01T11:30:00Z', node: 'heron' },
+        { item: 'PROJ-12', kind: 'nobody', text: 'nobody is on it', at: '2026-11-01T11:00:00Z' },
+      ],
+      landed: [{ item: 'PROJ-7', kind: 'done', text: 'merged[0m', by: 'github/app', at: '2026-11-01T11:10:00Z' }],
+      stuck: [], moved: [],
+      who: [{ member: 'kevin', sessions: 2, holds: ['SymmakOS/bus#21'] }],
+      more: { needs: 3, landed: 0, stuck: 0, moved: 0, who: 0 },
+    }]);
+    expect(t.monitor.needText('PROJ-12')).toBe('nobody is on it');
+  });
+
+  it('never passes --seen, reads every 30 s only while a client is connected, and broadcasts only on change', async () => {
+    const t = setup({ nodes: [node('heron', 's-now')] });
+    await t.monitor.poll();
+    t.clock.now += 5000;
+    await t.monitor.poll();
+    expect(t.calls('now')).toHaveLength(1);
+    t.clock.now += 30_000;
+    t.results.now = ok(JSON.stringify({ ...NOW_JSON, asOf: '2026-11-01T12:00:35Z' })); // only asOf moved
+    await t.monitor.poll();
+    expect(t.calls('now')).toHaveLength(2);
+    expect(t.nows).toHaveLength(1);
+    t.results.now = ok(JSON.stringify({ ...NOW_JSON, stuck: { rows: [{ item: 'PROJ-9', kind: 'quiet', text: 'quiet', at: 'x' }], more: 0 } }));
+    expect(await t.monitor.refreshNow()).toMatchObject({ stuck: [{ item: 'PROJ-9' }] });
+    expect(t.nows).toHaveLength(2);
+    t.monitor.viewers = () => false;
+    t.clock.now += 60_000;
+    await t.monitor.poll(); // a live node keeps status polled, but the digest is for viewers only
+    expect(t.calls('now')).toHaveLength(3);
+    for (const [, args] of t.exec.mock.calls) expect(args).not.toContain('--seen');
+  });
+
+  it('logs a failed read once and keeps no digest', async () => {
+    const t = setup();
+    t.results.now = fail('agora now: daemon gone');
+    await t.monitor.poll();
+    t.clock.now += 30_000;
+    await t.monitor.poll();
+    expect(t.logs.filter((l) => l.includes('digest'))).toEqual(['agora: could not read the digest: agora now: daemon gone']);
+    expect(await t.monitor.refreshNow()).toBeUndefined();
+  });
+
+  it('reads nothing while Agora is disabled or unavailable', async () => {
+    const t = setup({ config: { enabled: 'off', pollSeconds: 5 } });
+    await t.monitor.poll();
+    expect(await t.monitor.refreshNow()).toBeUndefined();
+    expect(t.exec).not.toHaveBeenCalled();
+    const u = setup();
+    u.setStatus(fail('agora: daemon not running'));
+    await u.monitor.poll();
+    expect(await u.monitor.refreshNow()).toBeUndefined();
+    expect(u.calls('now')).toEqual([]);
+  });
+});
+
+describe('launcher', () => {
+  const launch = (dir: string) => join(dir, 'launch.json');
+  const readJson = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
+
+  it('reads launch.json as none, other or tiller', async () => {
+    const t = setup();
+    await t.monitor.poll();
+    expect(t.monitor.state).toMatchObject({ launcher: 'none' });
+    writeFileSync(launch(t.launchDir), '{"on":true}');
+    t.clock.now += 5000;
+    await t.monitor.poll();
+    expect(t.monitor.state).toMatchObject({ launcher: 'none' });
+    writeFileSync(launch(t.launchDir), '{"on":true,"command":["my-term","--new"]}');
+    t.clock.now += 5000;
+    await t.monitor.poll();
+    expect(t.states.at(-1)).toMatchObject({ launcher: 'other' }); // told to the UI
+    expect(t.logs.filter((l) => l.startsWith('agora: on the bus'))).toHaveLength(1); // not a new connection
+    writeFileSync(launch(t.launchDir), 'not json');
+    expect(readLauncher(t.launchDir)).toBe('other');
+  });
+
+  it('enables with a backup of another launcher, keeps its settings, and restores it on disable', async () => {
+    const t = setup();
+    await t.monitor.poll();
+    const original = '{"on":true,"command":["my-term","--new"],"wake":true}';
+    writeFileSync(launch(t.launchDir), original);
+    expect(t.monitor.setLauncher(true)).toEqual({ ok: true, launcher: 'tiller' });
+    expect(readJson(launch(t.launchDir))).toEqual({ on: true, wake: true, command: ['/usr/bin/env', 'TL_HOME=/h', '/repo/bin/tl', 'agora-launch'] });
+    expect(readFileSync(join(t.launchDir, BACKUP_FILE), 'utf8')).toBe(original);
+    expect(t.monitor.state).toMatchObject({ launcher: 'tiller' });
+    // Enabling again must not back up Tiller's own file over the original.
+    expect(t.monitor.setLauncher(true)).toMatchObject({ ok: true });
+    expect(readFileSync(join(t.launchDir, BACKUP_FILE), 'utf8')).toBe(original);
+    expect(t.monitor.setLauncher(false)).toEqual({ ok: true, launcher: 'other' });
+    expect(readFileSync(launch(t.launchDir), 'utf8')).toBe(original);
+    expect(existsSync(join(t.launchDir, BACKUP_FILE))).toBe(false);
+  });
+
+  it('without a backup, disable drops only Tiller\'s command', async () => {
+    const t = setup();
+    await t.monitor.poll();
+    t.monitor.setLauncher(true);
+    expect(readJson(launch(t.launchDir))).toEqual({ command: expect.any(Array) });
+    writeFileSync(launch(t.launchDir), JSON.stringify({ on: true, ...readJson(launch(t.launchDir)) })); // agents on, as agora saves it
+    expect(t.monitor.setLauncher(false)).toEqual({ ok: true, launcher: 'none' });
+    expect(readJson(launch(t.launchDir))).toEqual({ on: true });
+  });
+
+  it('never touches another launcher without the explicit enable, nor an unreadable file', async () => {
+    const t = setup();
+    await t.monitor.poll();
+    const other = '{"on":true,"command":["my-term"]}';
+    writeFileSync(launch(t.launchDir), other);
+    expect(t.monitor.setLauncher(false)).toEqual({ ok: false, launcher: 'other', error: 'launch.json holds another launcher; Tiller leaves it alone' });
+    expect(readFileSync(launch(t.launchDir), 'utf8')).toBe(other);
+    writeFileSync(launch(t.launchDir), '{broken');
+    expect(t.monitor.setLauncher(true)).toMatchObject({ ok: false, error: expect.stringContaining('not valid JSON') });
+    expect(readFileSync(launch(t.launchDir), 'utf8')).toBe('{broken');
+  });
+
+  it('writes nothing while Agora is disabled or unavailable', async () => {
+    const t = setup({ config: { enabled: 'off', pollSeconds: 5 } });
+    await t.monitor.poll();
+    expect(t.monitor.setLauncher(true)).toEqual({ ok: false, error: 'agora unavailable' });
+    expect(existsSync(launch(t.launchDir))).toBe(false);
+    expect(t.monitor.state).toEqual({ available: false, reason: 'disabled' });
+  });
+
+  it('finds Agora\'s directory as its daemon does', () => {
+    expect(launchDir({ BUS_SOCKET: '/s/bus/d.sock', XDG_RUNTIME_DIR: '/x' })).toBe('/s/bus');
+    expect(launchDir({ XDG_RUNTIME_DIR: '/x' })).toBe('/x/bus');
+    expect(launchDir({ TMPDIR: '/t/' })).toBe(`/t/bus-${process.getuid!()}`);
+  });
+});
+
+describe('lead', () => {
+  const LEAD = { enabled: 'auto', pollSeconds: 5, lead: true } as AgoraConfig;
+  /** A live root Claude node; on session s-now it is on the bus as kevin/heron, on c1 as kevin/otter. */
+  const root = (sessionId = 's-now', id = 'heron'): AgoraNodeRef => ({ ...node(id, sessionId), root: true });
+  const leadFile = () => join(binDir(), 'agora-lead.json');
+  /** `agora lead --who` without a session on an agora that has lead; `agora lead` itself answers from t.results.take. */
+  function leadSetup(nodes: AgoraNodeRef[], file?: string, take = ok('you are the lead until 16:00\n')) {
+    const t = setup({ nodes, config: LEAD, ...(file ? { leadFile: file } : {}) });
+    t.results.lead = fail('agora lead: not on the bus');
+    const exec = t.exec.getMockImplementation()!;
+    t.exec.mockImplementation(async (f, args, o) => (args[0] === 'lead' && args.length === 1 ? take : exec(f, args, o)));
+    return t;
+  }
+
+  it('does nothing with the flag off', async () => {
+    const t = setup({ nodes: [root()] });
+    await t.monitor.poll();
+    expect(t.calls('lead')).toEqual([]);
+    expect(t.monitor.state).not.toHaveProperty('lead');
+  });
+
+  it('reports supported: false for an agora without lead, asking once', async () => {
+    const t = setup({ nodes: [root()], config: LEAD });
+    t.results.lead = fail('agora: unknown command "lead"\n\nusage: agora <command>');
+    await t.monitor.poll();
+    t.clock.now += 5000;
+    await t.monitor.poll();
+    expect(t.calls('lead')).toEqual([[expect.anything(), ['lead', '--who']]]);
+    expect(t.monitor.state).toMatchObject({ lead: { supported: false } });
+  });
+
+  it('takes the lead once for the first live root on the bus, marks it, and keeps it across a restart', async () => {
+    const file = leadFile(), nodes = [node('kid', 'c1'), root()];
+    const t = leadSetup(nodes, file);
+    await t.monitor.poll();
+    expect(t.calls('lead')).toEqual([[expect.anything(), ['lead', '--who']], [expect.anything(), ['lead'], { env: { BUS_SESSION: 's-now' }, timeoutMs: 15_000 }]]);
+    expect(t.monitor.state).toMatchObject({ lead: { supported: true, holder: 'kevin/heron', nodeId: 'heron' } });
+    expect(t.monitor.node('heron')).toMatchObject({ lead: true });
+    expect(t.monitor.node('kid')).not.toHaveProperty('lead');
+    t.clock.now += 5000;
+    await t.monitor.poll();
+    expect(t.calls('lead')).toHaveLength(2);
+
+    const again = leadSetup(nodes, file); // a restarted daemon
+    await again.monitor.poll();
+    expect(again.calls('lead').map(([, a]) => a)).toEqual([['lead', '--who']]);
+    expect(again.monitor.state).toMatchObject({ lead: { supported: true, nodeId: 'heron' } });
+    expect(again.monitor.node('heron')).toMatchObject({ lead: true });
+  });
+
+  it('shows a refusal with its holder and does not retry it, even after a restart', async () => {
+    const file = leadFile();
+    const held = { ...fail(''), stdout: 'the lead is kevin/otter until 16:00; hand it over by having them run agora lead --release\n' };
+    const t = leadSetup([root()], file, held);
+    await t.monitor.poll();
+    t.clock.now += 5000;
+    await t.monitor.poll();
+    expect(t.calls('lead').map(([, a]) => a)).toEqual([['lead', '--who'], ['lead']]);
+    expect(t.monitor.state).toMatchObject({ lead: { supported: true, holder: 'kevin/otter' } });
+    expect((t.monitor.state as { lead: object }).lead).not.toHaveProperty('nodeId');
+    const again = leadSetup([root()], file, held);
+    await again.monitor.poll();
+    expect(again.calls('lead').map(([, a]) => a)).toEqual([['lead', '--who']]);
+  });
+
+  it('on a new session gives the lead up and takes it again, and releases it on close', async () => {
+    const nodes = [root()];
+    const t = leadSetup(nodes, leadFile());
+    await t.monitor.poll();
+    nodes[0] = { ...root('c1'), previousSessions: ['s-now'] }; // restart or handoff
+    t.clock.now += 5000;
+    await t.monitor.poll();
+    expect(t.calls('lead').map(([, a, o]) => [a, o?.env])).toEqual([
+      [['lead', '--who'], undefined], [['lead'], { BUS_SESSION: 's-now' }], [['lead', '--release'], { BUS_SESSION: 's-now' }], [['lead'], { BUS_SESSION: 'c1' }],
+    ]);
+    expect(t.monitor.state).toMatchObject({ lead: { holder: 'kevin/otter', nodeId: 'heron' } });
+    await t.monitor.releaseLead('kid'); // not the lead
+    await t.monitor.releaseLead('heron');
+    expect(t.calls('lead')).toHaveLength(5);
+    expect(t.calls('lead').at(-1)).toEqual([expect.anything(), ['lead', '--release'], { env: { BUS_SESSION: 'c1' }, timeoutMs: 15_000 }]);
+    expect(t.monitor.state).toMatchObject({ lead: { supported: true } });
+    expect((t.monitor.state as { lead: object }).lead).toEqual({ supported: true });
+  });
+
+  it('runs no lead command while Agora is disabled', async () => {
+    const t = setup({ nodes: [root()], config: { ...LEAD, enabled: 'off' } });
+    await t.monitor.poll();
+    await t.monitor.releaseLead('heron');
+    expect(t.exec).not.toHaveBeenCalled();
   });
 });

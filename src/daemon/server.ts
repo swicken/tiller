@@ -7,7 +7,7 @@ import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
-import { APPROVAL_ID, HARNESSES, shellNodeId, shellStreamId, type AgoraState, type ClientMessage, type Dnd, type NativeNotification, type NodeView, type ServerMessage, type Usage } from '../shared/protocol.js';
+import { APPROVAL_ID, HARNESSES, shellNodeId, shellStreamId, type AgoraNow, type AgoraState, type ClientMessage, type Dnd, type NativeNotification, type NodeView, type ServerMessage, type Usage } from '../shared/protocol.js';
 import { loadConfig } from './config.js';
 import { DEFAULT_PORT } from './home.js';
 import type { NodeManager, NotifyEvent } from './manager.js';
@@ -48,6 +48,9 @@ const clientMessage = z.discriminatedUnion('t', [
   z.object({ t: z.literal('nativeNotifyResult'), requestId: id, ok: z.boolean(), error: z.string().max(1000).optional() }),
   z.object({ t: z.literal('usageRefresh') }),
   z.object({ t: z.literal('agoraCard'), item: z.string().max(256) }),
+  z.object({ t: z.literal('agoraNowRefresh') }),
+  z.object({ t: z.literal('agoraRoute'), item: z.string().max(256), note: z.string().max(4000).optional(), nodeId: id.optional(), spawnUnder: id.optional() }),
+  z.object({ t: z.literal('agoraLauncher'), enable: z.boolean() }),
   z.object({ t: z.literal('claudeAccounts') }),
   z.object({ t: z.literal('updateCheck') }),
   z.object({ t: z.literal('restartNow') }),
@@ -205,6 +208,7 @@ export async function startServer(manager: NodeManager, opts: { port?: number } 
   manager.on('usage', (usage: Usage) => broadcast({ t: 'usage', usage }));
   manager.on('sessionOrder', (ids: string[]) => broadcast({ t: 'sessionOrder', ids }));
   manager.on('agora', (state: AgoraState) => broadcast({ t: 'agora', state }));
+  manager.on('agoraNow', (now: AgoraNow) => broadcast({ t: 'agoraNow', now }));
   manager.agora.viewers = () => [...clients].some((c) => c.authed);
   // While a restart drains, every node change may change who it waits for.
   let lastDrain = '';
@@ -239,6 +243,9 @@ export async function startServer(manager: NodeManager, opts: { port?: number } 
         return;
       case 'claudeAccounts': sendTo(c, { t: 'claudeAccounts', accounts: await accountViews(manager.home, manager.path) }); return;
       case 'agoraCard': sendTo(c, { t: 'agoraCard', item: m.item, ...(await manager.agora.card(m.item)) }); return;
+      case 'agoraNowRefresh': { const now = await manager.agora.refreshNow(); if (now) sendTo(c, { t: 'agoraNow', now }); return; }
+      case 'agoraRoute': { const { t: _, ...req } = m; sendTo(c, { t: 'agoraRouted', item: m.item, ...(await manager.routeAgora(req)) }); return; }
+      case 'agoraLauncher': sendTo(c, { t: 'agoraLauncherSet', ...manager.agora.setLauncher(m.enable) }); return;
       case 'attach': {
         // Snapshot first, then subscribe, so live output is not also part of the snapshot. attach() resolves
         // and we add the client in the same tick, so no chunk can fall between the two.
