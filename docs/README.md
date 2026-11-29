@@ -12,7 +12,7 @@ Use the behavior references for current contracts and configuration:
 | Worktree creation, merging and closing | [worktrees.md](worktrees.md) |
 | Session storage, event log, restart and resume | [sessions.md](sessions.md) |
 | Browser, macOS app and notifications | [frontends.md](frontends.md) |
-| Agora (team bus) integration: what shows, when it is on, config | [agora.md](agora.md) |
+| Agora (team bus) integration: what shows, when it is on, config, spawn items (claim and release), cards | [agora.md](agora.md) |
 | Releases and updater | [releases.md](releases.md) |
 
 The [repository guide](../AGENTS.md) maps source directories and verification commands. The [UI guide](../ui/README.md) maps feature modules and explains the mock daemon workflow; adapter and [Claude mod](../mod/README.md) guides live beside their code.
