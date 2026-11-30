@@ -3,7 +3,7 @@ import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { profileDefaults, effectiveProfileEntries, configEntries, loadConfig } from './config.js';
+import { builtinEffort, profileDefaults, effectiveProfileEntries, configEntries, loadConfig } from './config.js';
 
 describe('loadConfig', () => {
   let dir = '';
@@ -93,9 +93,15 @@ describe('loadConfig', () => {
   it('uses shipped global defaults in a fresh home and tl config without creating files', () => {
     const { cwd, homeDir } = setup(undefined, undefined);
     const config = loadConfig(cwd, homeDir);
-    expect(profileDefaults(config, 'claude', 'orchestrator', 'orchestrator')).toEqual({ model: 'opus', effort: undefined });
-    expect(profileDefaults(config, 'claude', 'implementation', 'worker')).toEqual({ model: 'sonnet', effort: undefined });
-    expect(profileDefaults(config, 'claude', 'mechanical', 'worker')).toEqual({ model: 'haiku', effort: undefined });
+    expect(profileDefaults(config, 'claude', 'orchestrator', 'orchestrator')).toEqual({ model: 'opus', effort: 'high' });
+    expect(profileDefaults(config, 'claude', 'implementation', 'worker')).toEqual({ model: 'opus', effort: 'medium' });
+    expect(profileDefaults(config, 'claude', 'explorer', 'worker')).toEqual({ model: 'haiku', effort: 'medium' });
+    expect(profileDefaults(config, 'claude', 'mechanical', 'worker')).toEqual({ model: 'haiku', effort: 'low' });
+    expect(profileDefaults(config, 'claude', 'reviewer', 'worker')).toEqual({ model: 'opus', effort: 'high' });
+    expect(builtinEffort(config, 'claude', 'mechanical', 'worker')).toBe(true);
+    expect(builtinEffort(config, 'pi', 'mechanical', 'worker')).toBe(false);
+    const legacy = { ...config, roles: { ...config.roles, worker: { effort: 'low' as const } } };
+    expect(builtinEffort(legacy, 'claude', 'mechanical', 'worker')).toBe(false); // configured, though equal to the built-in
     expect(profileDefaults(config, 'codex', 'reviewer', 'worker')).toEqual({ model: 'gpt-6.1-sol', effort: 'high' });
     expect(profileDefaults(config, 'pi', 'implementation', 'worker')).toEqual({ model: undefined, effort: undefined });
     expect(configEntries(cwd, homeDir)['profiles.claude.orchestrator.model'].value).toBeUndefined();

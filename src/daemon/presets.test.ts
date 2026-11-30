@@ -52,7 +52,8 @@ describe('presets', () => {
     ensurePresets(home);
     expect(readFileSync(join(home, 'agents', 'reviewer.md'), 'utf8')).toBe(DEFAULT_PRESETS.reviewer);
     expect(JSON.parse(readFileSync(join(home, 'agents', '.builtin.json'), 'utf8'))).toEqual({ reviewer: sha256(DEFAULT_PRESETS.reviewer), researcher: sha256(DEFAULT_PRESETS.researcher) });
-    expect(loadPreset('reviewer', home, home)).toMatchObject({ disallowedTools: ['Edit', 'Write', 'NotebookEdit'], isolation: 'none', effort: 'medium', profile: 'reviewer' });
+    expect(loadPreset('reviewer', home, home)).toMatchObject({ disallowedTools: ['Edit', 'Write', 'NotebookEdit'], isolation: 'none', profile: 'reviewer' });
+    expect(loadPreset('reviewer', home, home).effort).toBeUndefined(); // so the reviewer profile's effort applies
     expect(loadPreset('reviewer', home, home)!.permissionMode).toBeUndefined();
     expect(loadPreset('researcher', home, home).profile).toBe('explorer');
     expect(loadPreset('researcher', home, home).tools).toEqual(['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch']);
@@ -125,7 +126,7 @@ describe('spawn with a preset', () => {
   let m: NodeManager | undefined;
   afterEach(async () => { await m?.shutdown(); m = undefined; });
 
-  it('selects reviewer and explorer model defaults for built-in presets while retaining preset restrictions and effort', async () => {
+  it('selects reviewer and explorer model defaults for built-in presets while retaining preset restrictions', async () => {
     const home = tmp();
     writeFileSync(join(home, 'config.json'), JSON.stringify({ profiles: { claude: { implementation: { model: 'implementation' }, reviewer: { model: 'review-model', effort: 'high' }, explorer: { model: 'explore-model', effort: 'high' } } } }));
     m = new NodeManager({ home, shell: '/bin/sh', path: '/nonexistent' });
@@ -133,7 +134,7 @@ describe('spawn with a preset', () => {
     const dependency = m.registry.create({ parentId: null, kind: 'terminal', title: 'dependency', cwd: home });
     const reviewer = await m.spawn({ kind: 'claude', title: 'review', cwd: home, parentId: dependency.id, preset: 'reviewer', afterSuccess: [dependency.id], byHuman: true });
     const explorer = await m.spawn({ kind: 'claude', title: 'explore', cwd: home, parentId: dependency.id, preset: 'researcher', afterSuccess: [dependency.id], byHuman: true });
-    expect(reviewer).toMatchObject({ profile: 'reviewer', model: 'review-model', effort: 'medium' }); // preset effort still wins
+    expect(reviewer).toMatchObject({ profile: 'reviewer', model: 'review-model', effort: 'high' }); // the preset pins no effort
     expect(explorer).toMatchObject({ profile: 'explorer', model: 'explore-model', effort: 'high' });
     expect(loadPreset('reviewer', home, home).disallowedTools).toEqual(['Edit', 'Write', 'NotebookEdit']);
     expect(loadPreset('researcher', home, home).tools).toEqual(['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch']);

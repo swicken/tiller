@@ -704,3 +704,21 @@ it('guards every modal dismissal request until the draft is explicitly discarded
   tree.props.onClose(); render(); confirmDiscard();
   expect(close).toHaveBeenCalledOnce();
 });
+
+it('suggests the account\'s discovered Claude models and warns, without blocking, about one it does not list', async () => {
+  const claudeModels = { version: '2.1.332', checkedAt: 0, models: [{ value: 'opus', resolvedModel: 'claude-opus-5-5', description: 'Opus 5.5 · Best for everyday, complex tasks' }, { value: 'haiku', resolvedModel: 'claude-haiku-5-5' }] };
+  fetchMock.mockImplementationOnce(async () => ({ ok: true, json: async () => ({ ...snapshot, scope: 'home', claudeModels }) }));
+  changeScope('home'); await settle(); click('Claude');
+  const options = elements(elements(tree).find((e) => e.type === 'datalist')!).filter((e) => e.type === 'option').map((e) => [e.props.value, e.props.label]);
+  expect(options).toEqual([['opus', 'opus: Opus 5.5'], ['haiku', 'haiku: claude-haiku-5-5']]);
+  const note = () => elements(tree).filter((e) => e.props.role === 'note').map(text);
+  expect(note()).toEqual(['Claude Code 2.1.332 does not list custom for this account. It may still work, as the list can be out of date.']);
+  const id = 'setting-profiles.claude.implementation.model';
+  expect(input('profiles.claude.implementation.model').props['aria-describedby']).toBe(`${id}-help ${id}-model`);
+  expect(elements(tree).find((e) => e.props.role === 'note')!.props.id).toBe(`${id}-model`);
+  input('profiles.claude.implementation.model').props.onChange({ target: { value: 'claude-opus-5-5' } }); render();
+  expect(note()).toEqual([]);
+  input('profiles.claude.implementation.model').props.onChange({ target: { value: 'other' } }); render();
+  expect(note()).toHaveLength(1);
+  expect(button('Save changes').props.disabled).toBe(false);
+});

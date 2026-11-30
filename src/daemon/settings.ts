@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { SETTINGS_FIELDS, type ClaudeAccountsSave, type ClaudeConfigDirCheck, type SettingsScope, type SettingsSnapshot, type SettingsUpdate } from '../shared/settings.js';
-import { canonicalProject, projectAccount } from './claude-accounts.js';
+import { canonicalProject, claudeConfigDir, projectAccount } from './claude-accounts.js';
 import { ConfigFile, DEFAULTS, claudeAccountListError, claudeAccountsError, configEntries, effectiveProfileEntries, loadConfig } from './config.js';
 import type { NodeManager } from './manager.js';
 import { expandHome, inside, readBody } from './util.js';
@@ -266,9 +266,21 @@ const accountsSchema = z.object({
   scope: z.literal('home'), revision: z.string().min(1), openedWith: z.array(z.string()),
   claudeAccounts: z.object({ account: z.string().optional(), accounts: z.array(z.object({ name: z.string(), configDir: z.string().optional(), create: z.boolean().optional() }).strict()).min(1) }).strict(),
 }).strict();
+/**
+ * The effective account's cached models, never waiting on a check (one starts in the background when the list is stale
+ * or missing); none while discovery is off, before a first check ends, or when the account is not configured.
+ */
+function claudeModelsFor(manager: NodeManager, account: string | undefined): Pick<SettingsSnapshot, 'claudeModels'> {
+  if (!manager.claudeModels) return {};
+  let dir: string | undefined;
+  try { dir = account ? claudeConfigDir(manager.home, account) : undefined; } catch { return {}; }
+  const claudeModels = manager.claudeModels.list(dir);
+  return claudeModels ? { claudeModels } : {};
+}
 /** This route deliberately uses the admin bearer token alone, never node authentication or MCP. */
 export function settingsApi(manager: NodeManager, isAdmin: (token: string) => boolean) {
   return async (req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> => {
+    const withModels = (s: SettingsSnapshot): SettingsSnapshot => ({ ...s, ...claudeModelsFor(manager, s.claudeAccount?.effective) });
     const reply = (status: number, body: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body)); };
     if (!isAdmin(/^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '')) return reply(401, { error: 'Admin bearer token required' });
     try {
@@ -276,15 +288,15 @@ export function settingsApi(manager: NodeManager, isAdmin: (token: string) => bo
         const query = Object.fromEntries(url.searchParams);
         if (Object.hasOwn(query, 'claudeConfigDir')) return reply(200, claudeConfigDirCheck(manager, dirQuerySchema.parse(query).claudeConfigDir));
         const args = querySchema.parse(query);
-        return reply(200, settingsSnapshot(manager, args.scope, args.nodeId));
+        return reply(200, withModels(settingsSnapshot(manager, args.scope, args.nodeId)));
       }
       if (req.method === 'POST') {
         const body = await readBody(req, res);
         if (body === undefined) return;
         let data: unknown;
         try { data = JSON.parse(body); } catch { throw new SettingsError(400, 'Expected JSON request body'); }
-        if (object(data) && Object.hasOwn(data, 'claudeAccounts')) return reply(200, saveClaudeAccounts(manager, accountsSchema.parse(data)));
-        return reply(200, updateSettings(manager, updateSchema.parse(data)));
+        if (object(data) && Object.hasOwn(data, 'claudeAccounts')) return reply(200, withModels(saveClaudeAccounts(manager, accountsSchema.parse(data))));
+        return reply(200, withModels(updateSettings(manager, updateSchema.parse(data))));
       }
       res.setHeader('Allow', 'GET, POST');
       reply(405, { error: 'Method not allowed' });

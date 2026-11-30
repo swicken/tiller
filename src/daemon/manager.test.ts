@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { launchArgs } from './launch.js';
 import { findArchived } from './archive.js';
 import { cutOffText, NodeManager } from './manager.js';
+import { ClaudeModels } from './claude-models.js';
 import { ack, claim, deliver, inbox } from './messaging.js';
 import { PtySession } from './pty.js';
 import type { NodeStatus, NodeView } from '../shared/protocol.js';
@@ -319,16 +320,93 @@ describe('NodeManager harness delegation and lifecycle', () => {
   const pi = (parentId?: string, extra = {}) => m.spawn({ kind: 'agent', harness: 'pi', title: 'Pi', cwd: home, parentId, ...extra });
   const claude = (extra = {}) => m.spawn({ kind: 'claude', title: 'Claude', cwd: home, byHuman: true, ...extra });
 
+  const lastArgs = () => vi.mocked(PtySession.spawn).mock.calls.at(-1)![0].args;
+  const effortArg = () => { const a = lastArgs(), i = a.indexOf('--effort'); return i < 0 ? undefined : a[i + 1]; };
+
   it('uses portable Tiller defaults on a fresh home without creating configuration', async () => {
-    expect(await claude()).toMatchObject({ profile: 'orchestrator', model: 'opus', effort: undefined });
-    for (const [profile, model] of [['implementation', 'sonnet'], ['explorer', 'haiku'], ['mechanical', 'haiku']] as const) {
+    expect(await claude()).toMatchObject({ profile: 'orchestrator', model: 'opus', effort: 'high' });
+    expect(effortArg()).toBeUndefined(); // no discovered model list: a built-in effort is never passed
+    for (const [profile, model, effort] of [['implementation', 'opus', 'medium'], ['explorer', 'haiku', 'medium'], ['mechanical', 'haiku', 'low'], ['reviewer', 'opus', 'high']] as const) {
       const node = await claude({ profile });
-      expect(node.model).toBe(model);
-      expect(node.effort).toBeUndefined();
+      expect(node).toMatchObject({ model, effort });
+      expect(effortArg()).toBeUndefined();
     }
     expect(await m.spawn({ kind: 'agent', harness: 'codex', title: 'fresh', cwd: home, byHuman: true })).toMatchObject({ model: 'gpt-6-astra', effort: 'medium' });
     expect(await pi(undefined, { byHuman: true })).toMatchObject({ model: undefined, effort: undefined });
     expect(() => readFileSync(join(home, 'config.json'))).toThrow();
+  });
+
+  it('passes a built-in Claude effort only when the discovered list says the model supports it', async () => {
+    const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+    writeFileSync(join(home, 'claude-models.json'), JSON.stringify({ '': { version: '1', checkedAt: Date.now(), models: [
+      { value: 'haiku', resolvedModel: 'claude-haiku-5-5', supportsEffort: true, supportedEffortLevels: levels },
+      { value: 'old', resolvedModel: 'claude-old-1', supportsEffort: false },
+    ] } }));
+    const discovery = { version: vi.fn(async () => '1'), handshake: vi.fn(async () => { throw new Error('not called'); }) };
+    await m.shutdown();
+    m = new NodeManager({ home, shell: '/bin/sh', claudeModels: new ClaudeModels(join(home, 'claude-models.json'), '/nonexistent', discovery) });
+    expect(await claude({ profile: 'mechanical' })).toMatchObject({ model: 'haiku', effort: 'low' });
+    expect(effortArg()).toBe('low');
+    // A model the list says has no effort support launches without the built-in effort, which stays on the record.
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ profiles: { claude: { mechanical: { model: 'old' } } } }));
+    expect(await claude({ profile: 'mechanical' })).toMatchObject({ model: 'old', effort: 'low' });
+    expect(effortArg()).toBeUndefined();
+    // A model the list does not know: no built-in effort either.
+    expect(await claude({ profile: 'mechanical', model: 'custom-model' })).toMatchObject({ effort: 'low' });
+    expect(effortArg()).toBeUndefined();
+    // An effort the user chose (config here, then a spawn argument) is passed as given, with a warning when unsupported.
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ profiles: { claude: { mechanical: { model: 'old', effort: 'high' } } } }));
+    await claude({ profile: 'mechanical' });
+    expect(effortArg()).toBe('high');
+    expect(warn.mock.calls.flat().join('\n')).toContain('does not support effort high');
+    await claude({ profile: 'mechanical', effort: 'max' });
+    expect(effortArg()).toBe('max');
+    expect(discovery.handshake).not.toHaveBeenCalled();
+  });
+
+  it('gates on how the recorded effort was chosen, not on today\'s config, and treats a legacy record\'s re-resolved effort as built-in', async () => {
+    writeFileSync(join(home, 'claude-models.json'), JSON.stringify({ '': { version: '1', checkedAt: Date.now(), models: [{ value: 'old', supportsEffort: false }] } }));
+    await m.shutdown();
+    m = new NodeManager({ home, shell: '/bin/sh', claudeModels: new ClaudeModels(join(home, 'claude-models.json'), '/nonexistent', { version: async () => '1', handshake: async () => { throw new Error('not called'); } }) });
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ profiles: { claude: { mechanical: { model: 'old' } } } }));
+    const node = await claude({ profile: 'mechanical' });
+    expect(m.registry.get(node.id)).toMatchObject({ effort: 'low', effortSource: 'builtin' });
+    const resume = async () => { // a resumable conversation for the current session
+      const transcriptPath = join(home, `${m.registry.get(node.id)!.sessionId}.jsonl`);
+      writeFileSync(transcriptPath, '{}\n');
+      m.registry.update(node.id, { transcriptPath });
+      exit(0);
+      return m.resume(node.id);
+    };
+    expect(effortArg()).toBeUndefined();
+    // The user then configures an effort for the profile: the node's recorded built-in low is still checked on resume.
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ profiles: { claude: { mechanical: { model: 'old', effort: 'high' } } } }));
+    expect(await resume()).toEqual({ ok: true });
+    expect(effortArg()).toBeUndefined();
+    // A record from before explicit and effortSource: restart re-resolves its effort from config and records the source.
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ profiles: { claude: { mechanical: { model: 'old' } } } }));
+    m.registry.update(node.id, { explicit: undefined, effortSource: undefined, effort: 'max' });
+    expect(m.restart(node.id)).toEqual({ ok: true });
+    expect(m.registry.get(node.id)).toMatchObject({ effort: 'low', effortSource: 'builtin' });
+    expect(effortArg()).toBeUndefined();
+    // Resumed as is, a legacy record's effort predates built-in Claude efforts, so it was chosen: passed, with a warning.
+    m.registry.update(node.id, { explicit: undefined, effortSource: undefined, effort: 'max' });
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await resume()).toEqual({ ok: true });
+    expect(effortArg()).toBe('max');
+    expect(warn.mock.calls.flat().join('\n')).toContain('does not support effort max');
+  });
+
+  it('passes a legacy record\'s effort on resume when the account has no model list yet', async () => {
+    const node = await claude({ profile: 'mechanical' });
+    m.registry.update(node.id, { explicit: undefined, effortSource: undefined, effort: 'max' });
+    const transcriptPath = join(home, `${m.registry.get(node.id)!.sessionId}.jsonl`);
+    writeFileSync(transcriptPath, '{}\n');
+    m.registry.update(node.id, { transcriptPath });
+    exit(0);
+    expect(await m.resume(node.id)).toEqual({ ok: true });
+    expect(effortArg()).toBe('max');
   });
 
   it('selects profiles independently of roles and resolves each spawn field before persisting it', async () => {

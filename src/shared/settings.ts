@@ -1,4 +1,5 @@
 import { HARNESSES, PROFILES, HARNESS_EFFORTS, EFFORTS } from './harness-policy.js';
+import type { ClaudeModelList } from './protocol.js';
 
 /** Human/admin Settings HTTP contract. null removes an explicit override. */
 export type SettingsScope = 'project' | 'home';
@@ -18,6 +19,8 @@ export interface SettingsSnapshot {
    * the global default or none). At project scope, values['claude.account'] is the account listing this repo's exact path.
    */
   claudeAccount?: { effective?: string; project?: string };
+  /** The models Claude Code lists for claudeAccount.effective (see ClaudeModelList); absent when the daemon does not discover them. */
+  claudeModels?: ClaudeModelList;
 }
 export interface SettingsUpdate { scope: SettingsScope; nodeId?: string; revision: string; changes: Record<string, unknown | null>; /** Required for a project-scope claude.account change. */ homeRevision?: string }
 /**
@@ -38,14 +41,15 @@ export interface SettingsField {
   /** lines only: words that a single line saves as that string instead of a list. */
   keywords?: readonly string[];
 }
-/** Portable defaults used only after explicit profiles and legacy Claude roles.
- * Sonnet/Haiku aliases can resolve to older provider models without effort support:
+/** Portable defaults used only after explicit profiles and legacy Claude roles. A built-in Claude effort reaches claude only
+ * when the account's discovered model list says the model supports it (see src/daemon/claude-models.ts), since an alias
+ * can resolve to a model without effort support on some providers:
  * https://code.claude.com/docs/en/model-config#adjust-effort-level
  */
 export const SETTINGS_PROFILE_DEFAULTS: { [Harness in typeof HARNESSES[number]]: Record<typeof PROFILES[number], { model?: string; effort?: (typeof HARNESS_EFFORTS)[Harness][number] }> } = {
   claude: {
-    orchestrator: { model: 'opus' }, implementation: { model: 'sonnet' },
-    explorer: { model: 'haiku' }, mechanical: { model: 'haiku' }, reviewer: { model: 'opus' },
+    orchestrator: { model: 'opus', effort: 'high' }, implementation: { model: 'opus', effort: 'medium' },
+    explorer: { model: 'haiku', effort: 'medium' }, mechanical: { model: 'haiku', effort: 'low' }, reviewer: { model: 'opus', effort: 'high' },
   },
   codex: {
     orchestrator: { model: 'gpt-6-astra', effort: 'medium' }, implementation: { model: 'gpt-6.1-sol', effort: 'medium' },
