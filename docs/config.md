@@ -159,16 +159,15 @@ version.
 Each account is checked when the daemon starts, and in the background when Settings
 opens or a Claude node launches and the account's list is missing or older than 10
 minutes. Settings never waits for a check: it shows the cached list, or none until the
-first check ends.
+first check ends. A check reruns the handshake only when `claude --version` differs
+from the cached version. A failure is recorded in place of the list and logged; it never
+blocks a spawn or the daemon's start. `tl models` prints the cached list for each account.
 
 Whether a node's effort is built-in is recorded on the node (`effortSource`) whenever
 the effort is resolved: at spawn, restart, follow-up and harness change. A later config
 change does not turn a recorded built-in effort into a chosen one; restart re-resolves
-it. A node recorded before this field counts as built-in unless its spawn, its preset or
-the current config sets its effort. A check reruns the handshake
-only when `claude --version` differs from the cached version. A failure is recorded
-in place of the list and logged; it never blocks a spawn or the daemon's start.
-`tl models` prints the cached list for each account.
+it. A node recorded before this field counts as chosen, since Tiller's built-in Claude
+defaults set no effort before then, so its effort is passed as before.
 
 ## Settings HTTP API
 

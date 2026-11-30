@@ -390,14 +390,23 @@ describe('NodeManager harness delegation and lifecycle', () => {
     expect(m.restart(node.id)).toEqual({ ok: true });
     expect(m.registry.get(node.id)).toMatchObject({ effort: 'low', effortSource: 'builtin' });
     expect(effortArg()).toBeUndefined();
-    // Resumed as is, a legacy record is built-in unless a spawn argument, preset or config supplies its effort.
-    m.registry.update(node.id, { explicit: undefined, effortSource: undefined });
+    // Resumed as is, a legacy record's effort predates built-in Claude efforts, so it was chosen: passed, with a warning.
+    m.registry.update(node.id, { explicit: undefined, effortSource: undefined, effort: 'max' });
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(await resume()).toEqual({ ok: true });
-    expect(effortArg()).toBeUndefined();
-    m.registry.update(node.id, { explicit: ['effort'] });
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    expect(await resume()).toEqual({ ok: true });
-    expect(effortArg()).toBe('low');
+    expect(effortArg()).toBe('max');
+    expect(warn.mock.calls.flat().join('\n')).toContain('does not support effort max');
+  });
+
+  it('passes a legacy record\'s effort on resume when the account has no model list yet', async () => {
+    const node = await claude({ profile: 'mechanical' });
+    m.registry.update(node.id, { explicit: undefined, effortSource: undefined, effort: 'max' });
+    const transcriptPath = join(home, `${m.registry.get(node.id)!.sessionId}.jsonl`);
+    writeFileSync(transcriptPath, '{}\n');
+    m.registry.update(node.id, { transcriptPath });
+    exit(0);
+    expect(await m.resume(node.id)).toEqual({ ok: true });
+    expect(effortArg()).toBe('max');
   });
 
   it('selects profiles independently of roles and resolves each spawn field before persisting it', async () => {

@@ -65,7 +65,7 @@ describe('resolveSpawn fields', () => {
     ['root defaults to orchestrator', { parentId: null }, { profile: 'orchestrator', model: 'opus', effort: 'high', effortSource: 'builtin' }],
     ['a follow-up keeps the archived source', { parentId: null, effort: 'high', followup: { effortSource: 'builtin', explicit: [] } as never }, { effort: 'high', effortSource: 'builtin' }],
     ['a follow-up of a legacy archive with no effort takes the built-in one', { parentId: null, followup: {} as never }, { effort: 'high', effortSource: 'builtin' }],
-    ['a follow-up of a legacy archive with an effort no config sets counts it built-in', { parentId: null, effort: 'low', followup: {} as never }, { effort: 'low', effortSource: 'builtin' }],
+    ['a follow-up of a legacy archive with an effort no config sets counts it chosen', { parentId: null, effort: 'low', followup: {} as never }, { effort: 'low', effortSource: 'chosen' }],
     ['a follow-up of an archive whose spawn chose the effort', { parentId: null, effort: 'low', followup: { explicit: ['effort'] } as never }, { effort: 'low', effortSource: 'chosen' }],
     ['no legacy roles off Claude', { kind: 'agent', harness: 'codex', byHuman: true }, { profile: 'implementation', model: 'gpt-6.1-sol', effort: 'medium' }],
     ['no profile or defaults for a terminal', { kind: 'terminal' }, { profile: undefined, model: undefined, effort: undefined }],

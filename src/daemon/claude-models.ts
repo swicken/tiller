@@ -47,14 +47,18 @@ function modelInfo(m: unknown): ClaudeModelInfo | undefined {
   };
 }
 
+const STOPPED = 'stopped: the daemon is shutting down';
+
 export const claudeDiscovery: Discovery = {
   version: (i) => new Promise((resolve, reject) => {
+    if (i.signal?.aborted) return reject(new Error(STOPPED));
     execFile('claude', ['--version'], { env: discoveryEnv(i), timeout: i.timeoutMs, maxBuffer: 65_536, signal: i.signal }, (err, stdout) => {
       const v = /^\s*(\S+)/.exec(stdout)?.[1];
       if (err || !v) reject(err ?? new Error('claude --version printed nothing')); else resolve(v);
     });
   }),
   handshake: (i) => new Promise((resolve, reject) => {
+    if (i.signal?.aborted) return reject(new Error(STOPPED)); // before anything is spawned or listened for
     const cwd = mkdtempSync(join(tmpdir(), 'tl-claude-models-')); // an empty directory: no project settings or CLAUDE.md
     const child = spawn('claude', ARGS, { cwd, env: discoveryEnv(i), stdio: ['pipe', 'pipe', 'pipe'] });
     let buf = '', err = '', done = false;
@@ -70,8 +74,7 @@ export const claudeDiscovery: Discovery = {
       if (e) reject(e); else resolve(value!);
     };
     const timer = setTimeout(() => finish(new Error(`no initialize reply within ${i.timeoutMs / 1000}s`)), i.timeoutMs);
-    const aborted = () => finish(new Error('stopped: the daemon is shutting down'));
-    if (i.signal?.aborted) aborted();
+    const aborted = () => finish(new Error(STOPPED));
     i.signal?.addEventListener('abort', aborted);
     process.once('exit', aborted);
     child.on('error', (e) => finish(e));

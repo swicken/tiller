@@ -26,13 +26,6 @@ export const nodeBuiltinEffort = (config: Config, harness: Harness, n: { profile
 /** The source of an effort nodeDefaults resolved; none without an effort. */
 const defaultSource = (effort: Effort | undefined, builtin: boolean): EffortSource | undefined => (effort === undefined ? undefined : builtin ? 'builtin' : 'chosen');
 
-/**
- * The effort source of a record from before NodeRecord.effortSource: chosen when the spawn (explicit) or its preset set an
- * effort, or the current config sets one for its profile (configBuiltin false); else built-in, so a launch checks it.
- */
-export const legacyEffortSource = (explicit: NodeRecord['explicit'], presetEffort: boolean, configBuiltin: boolean): EffortSource =>
-  explicit?.includes('effort') || presetEffort || !configBuiltin ? 'chosen' : 'builtin';
-
 export interface SpawnPolicyInput {
   req: SpawnRequest;
   /** The new node's harness; absent for a terminal. */
@@ -72,8 +65,9 @@ export function resolveSpawn(i: SpawnPolicyInput): SpawnPolicy {
   const defaults: Pick<NodeRecord, 'model' | 'effort'> = adapterId ? nodeDefaults(config, adapterId, { profile, parentId, role }) : {};
   const model = req.model ?? p.model ?? defaults.model, effort = req.effort ?? p.effort ?? defaults.effort;
   const builtin = adapterId ? nodeBuiltinEffort(config, adapterId, { profile, parentId, role }) : false;
-  // A follow-up's effort is the archived node's, so its source is too (re-derived for an archive from before the field).
-  const effortSource = req.followup && req.effort !== undefined ? req.followup.effortSource ?? legacyEffortSource(req.followup.explicit, false, builtin)
+  // A follow-up's effort is the archived node's, so its source is too. An archive from before the field predates built-in
+  // Claude efforts, so its effort was chosen.
+  const effortSource = req.followup && req.effort !== undefined ? req.followup.effortSource ?? 'chosen'
     : (req.effort ?? p.effort) !== undefined ? defaultSource(effort, false) : defaultSource(effort, builtin);
   // A follow-up's model and effort come from the archived node, so its own record says which were chosen.
   const explicit = req.followup ? req.followup.explicit : (['model', 'effort'] as const).filter((k) => (req[k] ?? p[k]) !== undefined);

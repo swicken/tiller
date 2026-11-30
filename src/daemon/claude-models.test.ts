@@ -171,6 +171,15 @@ setInterval(() => {}, 1000);
     expect(existsSync(file)).toBe(false);
   });
 
+  it('spawns nothing and leaves no listener when already stopped', async () => {
+    const { path, log } = fakeBin('');
+    const signal = AbortSignal.abort(), exits = process.listenerCount('exit');
+    await expect(claudeDiscovery.version({ path, timeoutMs: 5000, signal })).rejects.toThrow(/shutting down/);
+    await expect(claudeDiscovery.handshake({ path, timeoutMs: 5000, signal })).rejects.toThrow(/shutting down/);
+    expect(process.listenerCount('exit')).toBe(exits);
+    expect(existsSync(log)).toBe(false);
+  });
+
   it('rejects when claude is missing', async () => {
     await expect(claudeDiscovery.handshake({ path: tmp(), timeoutMs: 5000 })).rejects.toThrow();
     await expect(claudeDiscovery.version({ path: tmp(), timeoutMs: 5000 })).rejects.toThrow();

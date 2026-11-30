@@ -171,7 +171,7 @@ export interface NodeRecord {
   /**
    * How effort was chosen, set whenever it is resolved (spawn, restart, follow-up, harness change): 'builtin' is Tiller's
    * built-in default (SETTINGS_PROFILE_DEFAULTS), which a Claude launch passes only when discovery says the model supports
-   * it; 'chosen' came from a spawn argument, preset or config. Absent on older records: see legacyEffortSource.
+   * it; 'chosen' came from a spawn argument, preset or config. Absent on records from before this field, whose effort counts as chosen (built-in Claude efforts came later).
    */
   effortSource?: EffortSource;
   /** Tiller Claude account name (home config claude.accounts), set at spawn and inherited from the parent; never re-resolved. Absent: Claude's default home. */

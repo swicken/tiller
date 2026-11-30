@@ -22,7 +22,7 @@ import { CompletionGate, gateFor } from './completion-gate.js';
 import type { CompletionWatches } from './completion-watches.js';
 import { NodeTokens } from './node-tokens.js';
 import { lifecycleRefusal } from './lifecycle-guards.js';
-import { legacyEffortSource, nodeBuiltinEffort, nodeDefaults, resolveSpawn, restartSelection, spawnTarget } from './spawn-policy.js';
+import { nodeBuiltinEffort, nodeDefaults, resolveSpawn, restartSelection, spawnTarget } from './spawn-policy.js';
 
 import { DAEMON, deliver, handoverInbox, holdDeliveries, HUMAN, inScope, saveInboxForRestart, submitting, waitForDeliveries } from './messaging.js';
 import { NodeRegistry } from './nodes.js';
@@ -1201,12 +1201,12 @@ export class NodeManager extends EventEmitter {
   }
 
   /**
-   * The --effort for a Claude node (see launchEffort), by how its recorded effort was chosen (NodeRecord.effortSource;
-   * legacyEffortSource for a record from before that field).
+   * The --effort for a Claude node (see launchEffort), by how its recorded effort was chosen (NodeRecord.effortSource). A
+   * record from before that field predates built-in Claude efforts, so its effort counts as chosen.
    */
-  private claudeEffort(rec: NodeRecord, config: Config, configDir: string | undefined, preset: Partial<Preset> | undefined): string | undefined {
+  private claudeEffort(rec: NodeRecord, configDir: string | undefined): string | undefined {
     if (!rec.effort) return undefined;
-    const builtin = (rec.effortSource ?? legacyEffortSource(rec.explicit, preset?.effort !== undefined, nodeBuiltinEffort(config, 'claude', rec))) === 'builtin';
+    const builtin = rec.effortSource === 'builtin';
     this.claudeModels?.refreshIfStale(configDir);
     const { effort, warning } = launchEffort(rec.effort, builtin, this.claudeModels?.get(configDir), rec.model);
     if (warning) console.error(`tiller: node ${rec.id}: ${warning}`);
@@ -1230,13 +1230,12 @@ export class NodeManager extends EventEmitter {
     }
     const config = loadConfig(this.projectDir(rec), this.home);
     const claudeConfigDir = adapter?.id === 'claude' ? this.claudeDirOf(rec) : undefined;
-    const preset = rec.preset ? loadPreset(rec.preset, this.projectDir(rec), this.home) : undefined;
-    const effort = adapter?.id === 'claude' ? this.claudeEffort(rec, config, claudeConfigDir, preset) : rec.effort;
+    const effort = adapter?.id === 'claude' ? this.claudeEffort(rec, claudeConfigDir) : rec.effort;
     const input: LaunchInput = {
       nodeId: id, nodeDir: this.launchDir(id), endpoint: this.endpoint, path: this.path, harness: adapter?.id,
       title: rec.title, parentId: rec.parentId, home: this.home, cwd: this.projectDir(rec), role: rec.role, profile: rec.profile, sessionId: rec.sessionId ?? '',
       resume, forkSession, transcriptPath: rec.transcriptPath, prompt, model: rec.model, effort, permissionMode: rec.permissionMode, worktree: rec.worktree, sharesWorktreeOf: owner?.id, sessionDir,
-      preset,
+      preset: rec.preset ? loadPreset(rec.preset, this.projectDir(rec), this.home) : undefined,
       inheritMcpServers: config.claude.inheritMcpServers, piExtensions: config.pi.extensions,
       claudeConfigDir,
     };
