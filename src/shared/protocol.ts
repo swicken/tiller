@@ -154,6 +154,8 @@ export interface Pending {
   blocked?: string;
 }
 
+export type EffortSource = 'builtin' | 'chosen';
+
 export interface NodeRecord {
   id: string;
   /** The Agora work item this node was spawned for (e.g. "SymmakOS/agora#424"). Tiller claims it for the node's session once that session is on the bus, and releases it on close if the node still holds it. Absent when none was given or Agora is not present. */
@@ -172,8 +174,19 @@ export interface NodeRecord {
   effort?: Effort;
   /** Which of model and effort the spawn chose (argument or preset); restart re-resolves the others from current config. Absent only on records from before this field: restart then keeps just what their preset sets. */
   explicit?: ('model' | 'effort')[];
+  /**
+   * How effort was chosen, set whenever it is resolved (spawn, restart, follow-up, harness change): 'builtin' is Tiller's
+   * built-in default (SETTINGS_PROFILE_DEFAULTS), which a Claude launch passes only when discovery says the model supports
+   * it; 'chosen' came from a spawn argument, preset or config. Absent on records from before this field, whose effort counts as chosen (built-in Claude efforts came later).
+   */
+  effortSource?: EffortSource;
   /** Tiller Claude account name (home config claude.accounts), set at spawn and inherited from the parent; never re-resolved. Absent: Claude's default home. */
   account?: string;
+  /**
+   * The claude.providers entry the node's model named at its last launch (model `<provider>` or `<provider>/<id>`). A launch
+   * whose model still names it fails once it is no longer configured, instead of sending the session to Anthropic.
+   */
+  provider?: string;
   permissionMode?: string;
   /** Explicit role override; absent means derive from parentId at each launch. */
   role?: Role;
@@ -332,8 +345,12 @@ export interface ArchivedNode {
   effort?: Effort;
   /** NodeRecord.explicit, so a follow-up keeps it. */
   explicit?: ('model' | 'effort')[];
+  /** NodeRecord.effortSource, so a follow-up keeps it. */
+  effortSource?: EffortSource;
   /** NodeRecord.account, so a follow-up stays in the same Claude account. */
   account?: string;
+  /** NodeRecord.provider: the local provider its session ran on, so a follow-up stays on it or is refused. */
+  provider?: string;
   role?: Role;
   profile?: Profile;
   /** The first prompt the node was spawned with. */
@@ -405,6 +422,22 @@ export interface UsageReport {
   /** Explicit full-read removals, ordered against window observations. Omission is a sparse update. */
   removedWindows?: { windowId: string; observedAt: number }[];
 }
+
+/** One model Claude Code's SDK `initialize` reply lists for an account (value is the alias or ID passed as --model). */
+export interface ClaudeModelInfo { value: string; resolvedModel?: string; displayName?: string; description?: string; supportsEffort?: boolean; supportedEffortLevels?: string[] }
+/** An account's discovered models, keyed in the daemon by account and Claude Code version; error when discovery failed. */
+export interface ClaudeModelList { version?: string; models?: ClaudeModelInfo[]; error?: string; checkedAt: number }
+/** The discovered entry for a --model value: by alias, then by resolved ID, then either without a `[1m]`-style suffix. Undefined model: Claude's default. */
+export function findClaudeModel(list: ClaudeModelList | undefined, model: string | undefined): ClaudeModelInfo | undefined {
+  const models = list?.models ?? [], want = model ?? 'default';
+  const find = (v: string) => models.find((m) => m.value === v) ?? models.find((m) => m.resolvedModel === v);
+  return find(want) ?? find(want.replace(/\[[^\]]*\]$/, ''));
+}
+
+/** One model a local provider (home config claude.providers) serves, from its /v1/models/status or /v1/models. */
+export interface ProviderModelInfo { id: string; contextWindow?: number; reasoningEfforts?: string[]; loaded?: boolean }
+/** A provider's discovered models; error when discovery failed. */
+export interface ProviderModelList { models?: ProviderModelInfo[]; error?: string; checkedAt: number }
 
 /** A configured Claude account (home config claude.accounts) with its login state. loggedIn null: not checked or unknown. */
 export interface ClaudeAccountView {

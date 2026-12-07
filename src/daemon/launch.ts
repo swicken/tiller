@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { buildChildEnv } from './pty.js';
 import { profileFor, type Harness, type Profile, type Role, type Worktree } from '../shared/protocol.js';
 import type { Preset } from './presets.js';
+import type { ClaudeProvider } from './config.js';
 
 const HOOK_SCRIPT = fileURLToPath(new URL('./hook.sh', import.meta.url));
 /**
@@ -36,17 +37,23 @@ export function projectMcpServerNames(dirs: string[]): string[] {
  * worktree.baseRef "head" so Claude never resets the worktree it adopts to the default branch. disabledMcpServers go in as
  * disabledMcpjsonServers. The session directory is a working directory through permissions.additionalDirectories, not
  * `--add-dir`: Claude loads commands and skills from an `--add-dir` folder (and asks to trust it first), and every agent in
- * the tree can write the session directory.
+ * the tree can write the session directory. A node on a local provider (localModel) plans without auto mode and has no
+ * LSP tool (see providerEnv).
  */
-export function writeNodeFiles(nodeDir: string, o: { nodeId: string; endpoint: string; token: string; worktree?: boolean; sessionDir?: string; disabledMcpServers?: string[] }): void {
+export function writeNodeFiles(nodeDir: string, o: { nodeId: string; endpoint: string; token: string; worktree?: boolean; sessionDir?: string; disabledMcpServers?: string[]; localModel?: boolean }): void {
   const hook = [{ hooks: [{ type: 'command', command: `sh '${HOOK_SCRIPT}'` }] }];
   writeFileSync(join(nodeDir, 'settings.json'), JSON.stringify({
     hooks: Object.fromEntries(HOOK_EVENTS.map((e) => [e, hook])),
     // `//` marks an absolute path in a permission rule; Edit rules cover Write too.
+    // LSP: its schema joins the tools mid-session when a language server connects, which re-prefills the whole prompt on a
+    // prefix-caching local server. A deny rule adds to a preset's restrictions instead of replacing them.
     permissions: {
       allow: ['mcp__tiller', ...(o.sessionDir ? [`Edit(/${o.sessionDir}/**)`] : [])],
       ...(o.sessionDir ? { additionalDirectories: [o.sessionDir] } : {}),
+      ...(o.localModel ? { deny: ['LSP'] } : {}),
     },
+    // A local model's prefill can outlast the plan-mode classifier's deadline, so plan mode asks instead.
+    ...(o.localModel ? { useAutoModeDuringPlan: false } : {}),
     ...(o.worktree ? { worktree: { baseRef: 'head' } } : {}),
     ...(o.disabledMcpServers?.length ? { disabledMcpjsonServers: o.disabledMcpServers } : {}),
   }, null, 2));
@@ -173,23 +180,71 @@ export interface LaunchInput {
   inheritMcpServers?: boolean;
   /** Claude only: the node's account CLAUDE_CONFIG_DIR; unset means Claude's default home. */
   claudeConfigDir?: string;
+  /** Claude only: the local provider the model resolved to (resolveProviderModel); --model is then its model id. */
+  provider?: ProviderLaunch;
   /** Pi loads the user's extensions ("all", or unset), only tiller's ("none"), or tiller's and these package sources. */
   piExtensions?: 'all' | 'none' | string[];
 }
 
 export interface LaunchSpec { file: string; args: string[]; env: Record<string, string> }
 
+/** A Claude node's local provider: where it sends requests, the model id it asks for, and the window when known. */
+export interface ProviderLaunch { name: string; baseUrl: string; model: string; contextWindow?: number }
+
+/**
+ * The provider a Claude model string names, and the model id on it: `<name>` is the provider's default model, `<name>/<id>`
+ * is <id>. The name matches in any case. Undefined when the part before the first `/` is no configured provider (the
+ * string goes to Claude as given). Throws for a bare name whose provider sets no default model.
+ */
+export function resolveProviderModel(providers: ClaudeProvider[], model: string | undefined): { provider: ClaudeProvider; id: string } | undefined {
+  if (!model) return undefined;
+  const slash = model.indexOf('/'), name = slash < 0 ? model : model.slice(0, slash);
+  const provider = providers.find((p) => p.name.toLowerCase() === name.toLowerCase());
+  if (!provider) return undefined;
+  const id = slash < 0 ? provider.model : model.slice(slash + 1);
+  if (!id) throw new Error(`model "${model}": provider ${name} has no default model; set its model in claude.providers or use ${name}/<model id>`);
+  return { provider, id };
+}
+
+/**
+ * Environment that points Claude Code at a local provider, as oMLX's own `omlx launch claude` sets it (each checked in Claude
+ * Code 2.1.337). Every Claude tier alias and the subagent model become the local model, so background calls and Task
+ * subagents never ask the server for a Claude model it lacks. The auth token is a placeholder: keyed servers are not supported yet.
+ */
+export function providerEnv(p: ProviderLaunch): Record<string, string> {
+  const window = p.contextWindow;
+  return {
+    ANTHROPIC_BASE_URL: p.baseUrl, ANTHROPIC_AUTH_TOKEN: 'tiller', ANTHROPIC_API_KEY: '',
+    ANTHROPIC_MODEL: p.model, ANTHROPIC_DEFAULT_OPUS_MODEL: p.model, ANTHROPIC_DEFAULT_SONNET_MODEL: p.model,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: p.model, ANTHROPIC_DEFAULT_FABLE_MODEL: p.model, CLAUDE_CODE_SUBAGENT_MODEL: p.model,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    // No per-request attribution line, so the prompt prefix stays the same for the server's prefix cache.
+    CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
+    // Auto mode classifies on the client instead of asking Anthropic's server.
+    CLAUDE_CODE_AUTO_MODE_SERVER: '0',
+    // Loading a model and prefilling a long prompt locally can take minutes.
+    API_TIMEOUT_MS: '3000000',
+    // Claude Code assumes 1M tokens for a model it does not recognize; it warns about an auto-compact window outside 100k-1M.
+    ...(window ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(window) } : {}),
+    ...(window && window >= 100_000 && window <= 1_000_000 ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(window) } : {}),
+  };
+}
+
 /** Command line and environment for a Claude node. Run directly as the PTY program, not through a shell. */
 export function claudeLaunch(i: LaunchInput): LaunchSpec {
   // Here, not in nodeEnv: Pi, Codex and terminal nodes never get it (buildChildEnv strips the daemon's own CLAUDE* variables).
-  return { file: 'claude', args: launchArgs(i), env: { ...nodeEnv(i), ...(i.claudeConfigDir ? { CLAUDE_CONFIG_DIR: i.claudeConfigDir } : {}) } };
+  const env = nodeEnv(i);
+  // A provider node gets none of the daemon's own ANTHROPIC_* variables (custom headers, betas, keys): only providerEnv's.
+  if (i.provider) for (const k of Object.keys(env)) if (k.startsWith('ANTHROPIC_')) delete env[k];
+  return { file: 'claude', args: launchArgs(i), env: { ...env, ...(i.claudeConfigDir ? { CLAUDE_CONFIG_DIR: i.claudeConfigDir } : {}), ...(i.provider ? providerEnv(i.provider) : {}) } };
 }
 
 export function launchArgs(i: LaunchInput): string[] {
   const args = i.forkSession ? ['--resume', i.forkSession, '--fork-session', '--session-id', i.sessionId]
     : i.resume ? ['--resume', i.sessionId] : ['--session-id', i.sessionId];
   args.push('--name', i.title);
-  if (i.model) args.push('--model', i.model);
+  const model = i.provider?.model ?? i.model;
+  if (model) args.push('--model', model);
   if (i.effort) args.push('--effort', i.effort);
   if (i.permissionMode) args.push('--permission-mode', i.permissionMode);
   if (i.worktree && !i.resume) args.push('--worktree', i.nodeId); // adopts <repo>/.claude/worktrees/<id>; --resume re-enters it by itself

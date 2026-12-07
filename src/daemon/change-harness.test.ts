@@ -58,6 +58,15 @@ function persist(id: string, answer: string) {
   return { sessionId: rec.sessionId!, path, raw: readFileSync(path, 'utf8') };
 }
 
+it('drops a local provider when a Claude node changes harness', async () => {
+  writeFileSync(join(manager.home, 'config.json'), JSON.stringify({ claude: { providers: [{ name: 'omlx', baseUrl: 'http://127.0.0.1:9', model: 'Qwen4' }] } }));
+  const { id } = await manager.spawn({ kind: 'agent', harness: 'claude', title: 'local', cwd: home, byHuman: true, model: 'omlx' });
+  expect(manager.registry.get(id)!.provider).toBe('omlx');
+  persist(id, 'answer');
+  expect(await change(id, 'pi')).toEqual({ ok: true });
+  expect(manager.registry.get(id)!.provider).toBeUndefined(); // so Pi's spend counts and its archive uses Pi's model logic
+});
+
 it('changes Claude → Codex → Pi → Claude with fresh IDs, defaults and readable, retained archived history', async () => {
   writeFileSync(join(manager.home, 'config.json'), JSON.stringify({ profiles: { codex: { orchestrator: { model: 'target-codex', effort: 'xhigh' } }, pi: { orchestrator: { model: 'provider/pi-model', effort: 'max' } } } }));
   const { id } = await spawn();

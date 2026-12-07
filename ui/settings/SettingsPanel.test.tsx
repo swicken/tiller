@@ -704,3 +704,58 @@ it('guards every modal dismissal request until the draft is explicitly discarded
   tree.props.onClose(); render(); confirmDiscard();
   expect(close).toHaveBeenCalledOnce();
 });
+
+it('suggests the account\'s discovered Claude models and warns, without blocking, about one it does not list', async () => {
+  const claudeModels = { version: '2.1.332', checkedAt: 0, models: [{ value: 'opus', resolvedModel: 'claude-opus-5-5', description: 'Opus 5.5 · Best for everyday, complex tasks' }, { value: 'haiku', resolvedModel: 'claude-haiku-5-5' }] };
+  fetchMock.mockImplementationOnce(async () => ({ ok: true, json: async () => ({ ...snapshot, scope: 'home', claudeModels }) }));
+  changeScope('home'); await settle(); click('Claude');
+  const options = elements(elements(tree).find((e) => e.type === 'datalist')!).filter((e) => e.type === 'option').map((e) => [e.props.value, e.props.label]);
+  expect(options).toEqual([['opus', 'opus: Opus 5.5'], ['haiku', 'haiku: claude-haiku-5-5']]);
+  const note = () => elements(tree).filter((e) => e.props.role === 'note').map(text);
+  expect(note()).toEqual(['Claude Code 2.1.332 does not list custom for this account. It may still work, as the list can be out of date.']);
+  const id = 'setting-profiles.claude.implementation.model';
+  expect(input('profiles.claude.implementation.model').props['aria-describedby']).toBe(`${id}-help ${id}-model`);
+  expect(elements(tree).find((e) => e.props.role === 'note')!.props.id).toBe(`${id}-model`);
+  input('profiles.claude.implementation.model').props.onChange({ target: { value: 'claude-opus-5-5' } }); render();
+  expect(note()).toEqual([]);
+  input('profiles.claude.implementation.model').props.onChange({ target: { value: 'other' } }); render();
+  expect(note()).toHaveLength(1);
+  expect(button('Save changes').props.disabled).toBe(false);
+});
+
+it('edits local model servers at home scope, checks rows before saving, and suggests their models', async () => {
+  const omlx = { name: 'omlx', baseUrl: 'http://127.0.0.1:8000', model: 'Qwen4', discovered: { checkedAt: 0, models: [{ id: 'Qwen4', contextWindow: 1048576 }, { id: 'Other' }] } };
+  const claudeModels = { version: '2.1.337', checkedAt: 0, models: [{ value: 'opus' }] };
+  expect(text(tree)).not.toContain('Local models'); // project scope: home-only
+  fetchMock.mockImplementationOnce(async () => ({ ok: true, json: async () => ({ ...snapshot, scope: 'home', claudeModels, claudeProviders: [omlx] }) }));
+  changeScope('home'); await settle(); click('Claude');
+  expect(text(tree)).toContain('default Qwen4 · 200,000 tokens (server 1,048,576)'); // the provider default, at most 200k
+  expect(text(tree)).toContain('Serves Qwen4, Other.');
+  const options = elements(elements(tree).find((e) => e.props.id === 'settings-claude-models')!).filter((e) => e.type === 'option').map((e) => e.props.value);
+  expect(options).toEqual(['opus', 'omlx', 'omlx/Qwen4', 'omlx/Other']);
+  input('profiles.claude.implementation.model').props.onChange({ target: { value: 'omlx/Other' } }); render();
+  expect(elements(tree).filter((e) => e.props.role === 'note')).toEqual([]); // a provider model is not Claude's to list
+  click('Discard changes');
+  click('Edit local models');
+  const field = (id: string) => elements(tree).find((e) => e.props.id === `provider-${id}`)!;
+  expect(field('0-name').props.value).toBe('omlx');
+  click('Add another server');
+  field('1-name').props.onChange({ target: { value: 'Sonnet' } }); render();
+  expect(text(tree)).toContain('not a Claude model alias');
+  field('1-name').props.onChange({ target: { value: 'OMLX' } }); render();
+  field('1-url').props.onChange({ target: { value: 'localhost:9000' } }); render();
+  field('1-window').props.onChange({ target: { value: '1.5' } }); render();
+  expect(text(tree)).toContain('Another server has this name.');
+  expect(text(tree)).toContain('Enter an http:// or https:// URL.');
+  expect(text(tree)).toContain('Enter a whole number of tokens');
+  expect(button('Save local models').props.disabled).toBe(true);
+  field('1-name').props.onChange({ target: { value: 'lms' } }); render();
+  field('1-url').props.onChange({ target: { value: 'http://127.0.0.1:1234' } }); render();
+  field('1-window').props.onChange({ target: { value: '65536' } }); render();
+  expect(button('Save local models').props.disabled).toBe(false);
+  fetchMock.mockClear();
+  await button('Save local models').props.onClick(); await settle();
+  const body = JSON.parse(String(fetchMock.mock.calls.find((call) => call[1]?.method === 'POST')?.[1]?.body));
+  expect(body).toEqual({ scope: 'home', revision: 'r1', claudeProviders: [{ name: 'omlx', baseUrl: 'http://127.0.0.1:8000', model: 'Qwen4' }, { name: 'lms', baseUrl: 'http://127.0.0.1:1234', contextWindow: 65536 }] });
+  expect(text(tree)).toContain('Local models saved.');
+});
