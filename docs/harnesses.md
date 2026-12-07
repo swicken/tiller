@@ -390,6 +390,67 @@ human's line is the newest report, labelled with its account.
 **Not a sandbox.** Accounts prevent accidental cross-account use; they do not stop an agent
 with a shell from running `CLAUDE_CONFIG_DIR=… claude` itself.
 
+## Local models
+
+A Claude node can run on a local model server that speaks the Anthropic Messages API, such
+as [oMLX](https://github.com/jundot/omlx), instead of on Anthropic's models. Only the model
+changes: the node is still Claude Code, with the same mod, MCP tools, account, transcripts,
+restart, resume and follow-up.
+
+List the server in the home file, `~/.tiller/config.json` (or in Settings → **Claude** →
+**Local models**, for all repositories):
+
+```json
+{
+  "claude": {
+    "providers": [
+      { "name": "omlx", "baseUrl": "http://127.0.0.1:8000", "model": "Qwen4-35B-A3B-4bit" }
+    ]
+  }
+}
+```
+
+Then give a node the model `omlx` to run the provider's default model, or `omlx/<id>` for
+another model it serves. Every way of choosing a model works: `tl spawn --model omlx`, the
+spawn dialog, a preset's `model:`, `profiles.claude.<profile>.model` and the legacy roles. The
+node keeps the string as given, so changing the provider's `model` reaches it at its next
+restart. `tl models` lists what each provider serves. A provider is a home-file setting only:
+a project file could otherwise send a repository's code to any server.
+
+At launch Tiller passes `--model <id>` and sets what oMLX's own `omlx launch claude` sets,
+each checked in Claude Code 2.1.337:
+
+- `ANTHROPIC_BASE_URL` (the server), `ANTHROPIC_AUTH_TOKEN=tiller` and an empty
+  `ANTHROPIC_API_KEY`. The account's `CLAUDE_CONFIG_DIR` is kept.
+- `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `_SONNET_MODEL`, `_HAIKU_MODEL`,
+  `_FABLE_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL`, all the local model, so Task subagents and
+  Claude's background calls never ask the server for a Claude model it does not have.
+- `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_ATTRIBUTION_HEADER=0` (keeps the
+  prompt prefix stable for the server's prefix cache), `CLAUDE_CODE_AUTO_MODE_SERVER=0` and
+  `API_TIMEOUT_MS=3000000` (loading a model and prefilling a long prompt can take minutes).
+- `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, the provider's `contextWindow` or else the window the
+  server reports, and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` when that is between 100k and 1M
+  tokens. With neither known, Claude Code assumes 1M tokens for a model it does not recognize.
+- In the node's settings, `useAutoModeDuringPlan: false` (a local prefill can outlast the
+  plan-mode classifier) and a deny rule for the `LSP` tool, whose schema would otherwise join
+  the prompt mid-session and re-prefill it. The rule adds to a preset's tool restrictions.
+
+**Effort.** Claude Code sends an effort for a model it does not recognize, so a built-in
+effort is passed only when the server lists it among the model's reasoning efforts; one you
+chose is passed anyway, with a warning in the daemon log when the server says the model does
+not take it.
+
+**Spend.** Claude Code prices a model it does not recognize as a Claude model, so Tiller
+records a provider node's spend as $0 and does not count it toward the account's 5-hour or
+7-day usage.
+
+**Fail closed.** A node whose model names a provider that is no longer configured, or any
+provider while `claude.providers` is invalid, fails to launch with an error saying so. It
+never falls back to Anthropic. Configure the provider again, or restart the node with another
+model.
+
+**Not yet supported:** servers that need an API key, and Pi or Codex nodes on a provider.
+
 ## Usage and quotas
 
 The usage panel shows each harness's account quotas. Codex reads them through its app-server
