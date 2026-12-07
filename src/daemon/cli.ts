@@ -22,6 +22,7 @@ import { buildChildEnv, loginShellPath } from './pty.js';
 import { formatEvent, listSessions, parseSince, readEvents, readNewEvents, sessionDir, type EventCursor, type SessionEvent } from './sessions.js';
 import { fmtAge } from '../shared/format.js';
 import { fmtUsd } from '../shared/spend.js';
+import { providerWindow } from '../shared/settings.js';
 import { HARNESSES, type Harness, type NodeKind } from '../shared/protocol.js';
 import { carry, mainCheckout, protectedBranches, runCommands, WORKTREES_DIR } from './worktree.js';
 import { cancelDrain, drainDaemon, restartDaemon, findDaemon, humanEnv, pickOrchestrator, spawnReload, startDaemon, upDir, type OrchestratorCandidate } from './up.js';
@@ -236,7 +237,10 @@ switch (cmd) {
     for (const p of providers) {
       const list = providerCache[p.baseUrl];
       console.log(`${p.name} (local, ${p.baseUrl}): default ${p.model ?? '(none)'}${list ? `, checked ${new Date(list.checkedAt).toLocaleString()}${list.error ? `; failed: ${list.error}` : ''}` : ', not checked yet'}`);
-      for (const m of list?.models ?? []) console.log(`  ${p.name}/${m.id}\twindow: ${(p.model === m.id ? p.contextWindow : undefined) ?? m.contextWindow ?? 'unknown'}\teffort: ${m.reasoningEfforts ? m.reasoningEfforts.join(',') || 'none' : 'unknown'}${m.loaded ? '\tloaded' : ''}`);
+      for (const m of list?.models ?? []) {
+        const w = providerWindow(p, m.id, m.contextWindow), server = m.contextWindow !== undefined && m.contextWindow !== w ? ` (server ${m.contextWindow})` : '';
+        console.log(`  ${p.name}/${m.id}\twindow: ${w}${server}\teffort: ${m.reasoningEfforts ? m.reasoningEfforts.join(',') || 'none' : 'unknown'}${m.loaded ? '\tloaded' : ''}`);
+      }
     }
     break;
   }

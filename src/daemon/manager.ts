@@ -17,6 +17,7 @@ import { pruneIds } from '../shared/prune.js';
 import { dayKey } from '../shared/spend.js';
 import { treeOrder } from '../shared/tree.js';
 import { isSupportedEffort } from '../shared/harness-policy.js';
+import { providerWindow } from '../shared/settings.js';
 import { arm, scheduleSoon, working } from './scheduling.js';
 import { CompletionGate, gateFor } from './completion-gate.js';
 import type { CompletionWatches } from './completion-watches.js';
@@ -1257,8 +1258,7 @@ export class NodeManager extends EventEmitter {
   }
 
   /**
-   * The local provider a Claude node's model names (see resolveProviderModel), with its window: config's contextWindow for
-   * the provider's default model, else the discovered one. Throws rather than let the session reach Anthropic when the model names a provider that is no
+   * The local provider a Claude node's model names (see resolveProviderModel), with its window (providerWindow). Throws rather than let the session reach Anthropic when the model names a provider that is no
    * longer configured (the one recorded at its last launch, or any while claude.providers is invalid).
    */
   private providerOf(rec: Pick<NodeRecord, 'model' | 'provider'>): ProviderLaunch | undefined {
@@ -1273,8 +1273,8 @@ export class NodeManager extends EventEmitter {
     }
     const { provider, id } = found;
     this.providerModels?.list(provider.baseUrl); // refresh in the background when stale
-    const window = (id === provider.model ? provider.contextWindow : undefined) ?? this.providerModels?.get(provider.baseUrl)?.models?.find((m) => m.id === id)?.contextWindow;
-    return { name: provider.name, baseUrl: provider.baseUrl, model: id, ...(window ? { contextWindow: window } : {}) };
+    const window = providerWindow(provider, id, this.providerModels?.get(provider.baseUrl)?.models?.find((m) => m.id === id)?.contextWindow);
+    return { name: provider.name, baseUrl: provider.baseUrl, model: id, contextWindow: window };
   }
 
   launch(id: string, prompt: string | undefined, resume: boolean): void {
