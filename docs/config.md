@@ -6,7 +6,7 @@ Tiller reads JSON config from two files: the project file `<repo>/.tiller/config
 
 Each config key resolves independently: project file, then home file, then built-in default. For spawn model and effort, each field resolves in this order: explicit spawn argument, preset frontmatter, `profiles.<harness>.<profile>` config, legacy `roles` config (Claude only), then Tiller’s built-in task defaults, then the harness’s own default. A home profile setting therefore wins over a project legacy role setting; project beats home within the same config key. Profile selection resolves from the explicit spawn argument, then preset, then effective coordination role (`orchestrator` → `orchestrator`, `worker`/`none` → `implementation`). Coordination role resolves separately: explicit argument, preset, then root `orchestrator` or child `worker`. The project file is the one in the node's directory; for a node in its own git worktree it is the main checkout's. Both files are read on every use, so an edit applies without restarting the daemon.
 
-Keys in the `daemon` group are daemon-wide and come from the home file only. A `daemon` group in a project file is ignored with a warning. So are `claude.accounts` and `claude.account`: an agent can edit its project file, and must not be able to choose which Claude account it runs in. The Settings panel's repository-level Claude account is stored in the home file too (see below).
+Keys in the `daemon` group are daemon-wide and come from the home file only. A `daemon` group in a project file is ignored with a warning. So are `claude.accounts`, `claude.account` and `claude.providers`: an agent can edit its project file, and must not be able to choose which Claude account it runs in, nor point a provider at a server of its choosing (a provider receives everything the node reads). The Settings panel's repository-level Claude account is stored in the home file too (see below).
 
 Keys in the `approvals` group decide when an agent skips the human's approval, and an agent can edit its project file, so a project file may only make them stricter. The home file's value, or the default when the home file does not set the key, is the loosest an approval can be. A project value at least as strict applies; a looser one is ignored with a warning, and `tl config` then shows the home or default value as the source. For `approvals.close`, `never` is strictest, then `done`, then `always`; for `approvals.merge`, `false` is stricter than `true`. To let agents in a repo close finished nodes without asking, set `"approvals": { "close": "done" }` in the home file; a repo that should still ask can set `never` in its project file.
 
@@ -30,6 +30,7 @@ The layer column says where a key may be set: "project, home" means either file,
 | `claude.inheritMcpServers` | boolean | `true` | project, home | When true, a Claude node loads the user's and plugins' MCP servers as well as tiller's. A project's `.mcp.json` servers stay off in nodes (tiller lists them as `disabledMcpjsonServers` in the node's settings) because Claude would otherwise stop each new node on an approval prompt. Plugin tools are named `mcp__plugin_<plugin>_<server>__*`. When false the node is launched with `--strict-mcp-config` and gets only tiller's server. Read when the node's files are written for a launch, so a resume uses the current value. |
 | `claude.accounts` | array | `[]` | home | Claude accounts nodes can run under, each `{ "name", "configDir"?, "projects"? }`; see [Claude accounts](harnesses.md#claude-accounts). `name` is 1-32 letters, digits, `_` or `-`. `configDir` (absolute or `~/…`) is the account's `CLAUDE_CONFIG_DIR`; an entry without it is Claude's default home (at most one). `projects` lists directories whose root nodes run in the account. A bad entry, an unknown key, a duplicate name or `configDir`, or a `configDir` of `~/.claude` makes the whole list invalid: Claude nodes then fail closed rather than run in the wrong account. A root spawn is refused with an error naming the file and the problem (the spawn dialog shows it too), as is a restart or resume of a node that has an account, until the list is fixed. When none are configured, Settings → Claude → **Claude account** offers a setup form that writes the first list; after that, Settings → Claude → **Configure** adds, removes and re-directs accounts, and Settings → Claude → **Claude account** picks the default. Editing the JSON also works. |
 | `claude.account` | string | unset | home | The default account, by name, for a root node whose project no account's `projects` lists; unset means no account. A name not in `claude.accounts` makes Claude spawns fail closed, as an invalid list does. Settings → Claude → **Claude account** for all repositories. |
+| `claude.providers` | array | `[]` | home | Local model servers Claude nodes can run on, each `{ "name", "baseUrl", "model"?, "contextWindow"? }`; see [Local models](harnesses.md#local-models). A Claude node whose model is `<name>` runs the provider's default `model`, and `<name>/<id>` runs `<id>` on it; any other model string goes to Claude as given. `name` follows the account name rule and must not be a Claude model alias (`default`, `best`, `opus`, `sonnet`, `haiku`, `fable`, `mythos`, `opusplan`, `inherit`, in any case) or start with `claude-`. Names match model strings in any case, and two names differing only in case are duplicates. `baseUrl` is an http(s) URL. `contextWindow` (tokens) overrides the window the server reports for the provider's default `model` only, whether a node names it as `<name>` or `<name>/<model>`; any other `<name>/<id>` uses the window the server reports for `<id>`. A bad entry or a duplicate name makes the whole list invalid; a node whose model names a provider then fails to launch rather than reach Anthropic, as does a node whose provider has since been removed, including a follow-up. A fork or follow-up of a provider session onto a Claude model is refused (see [Local models](harnesses.md#local-models)). Servers that need an API key are not supported yet. Settings → Claude → **Local models** for all repositories. |
 | `approvals.close` | `never`, `done`, `always` | `never` | home, project stricter | Whether an agent's `close` skips the human's approval: always, only when every node in the batch is done, exited or has reported an outcome, or never. A close that waits for approval replies pending and the decision arrives as a message ([messaging](messaging.md#notices-from-the-daemon)). |
 | `approvals.merge` | boolean | `false` | home, project stricter | When true, an agent's `merge` does not ask the human. |
 | `worktrees.isolation` | `none`, `worktree` | `none` | project, home | What a spawn of a worker agent node (any harness, not an orchestrator) gets when it does not say. |
@@ -163,6 +164,15 @@ first check ends. A check reruns the handshake only when `claude --version` diff
 from the cached version. A failure is recorded in place of the list and logged; it never
 blocks a spawn or the daemon's start. `tl models` prints the cached list for each account.
 
+Each local provider (`claude.providers`) is checked the same way, over HTTP instead of
+through Claude Code: `GET <baseUrl>/v1/models/status` (oMLX's list, with each model's
+context window, reasoning efforts and whether it is loaded), else `GET <baseUrl>/v1/models`
+(ids only). Each request has a 3-second limit. The result is kept in
+`<home>/provider-models.json`, keyed by base URL, and refreshed at the daemon's start, when
+Settings opens or a node launches on a list older than 10 minutes, and when Settings saves
+the providers. A launch never waits for it. `tl models` prints each provider's list as
+`<name>/<id>` lines.
+
 Whether a node's effort is built-in is recorded on the node (`effortSource`) whenever
 the effort is resolved: at spawn, restart, follow-up and harness change. A later config
 change does not turn a recorded built-in effort into a chosen one; restart re-resolves
@@ -222,6 +232,13 @@ GET and POST replies also carry `claudeModels`, the discovered models of the eff
 account (`claudeAccount.effective`): `{ version, models, error, checkedAt }`, as described in
 [Claude model discovery](#claude-model-discovery). It is absent when the daemon runs without
 discovery, before the first check of that account ends (the request never waits for one), or when that account is not configured.
+
+Replies also carry `claudeProviders`, the home file's `claude.providers` with each provider's
+cached `discovered` list (empty while the list is invalid, when `claudeProvidersError` says
+why), at both scopes so model fields can suggest `<name>` and `<name>/<id>`. A `POST` body of
+`{ "scope": "home", "revision", "claudeProviders": [...] }` replaces the list in the home file.
+It is refused with 400 for an invalid list and 422 while the file's own list is invalid,
+which is fixed in the file so nothing in it is silently dropped.
 
 Save with `POST /api/settings` and a JSON body such as:
 

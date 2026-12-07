@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findClaudeModel, type ClaudeModelList } from '../shared/protocol.js';
-import { claudeDiscovery, ClaudeModels, effortSupport, launchEffort, type Discovery } from './claude-models.js';
+import { claudeDiscovery, ClaudeModels, discoverProvider, effortSupport, launchEffort, providerEffortSupport, ProviderModels, type Discovery } from './claude-models.js';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 
 const dirs: string[] = [];
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'tl-models-')); dirs.push(d); return d; };
@@ -34,13 +36,87 @@ describe('effort rule', () => {
   });
 
   it('passes a built-in effort only when supported, and a chosen one always, warning when unsupported', () => {
-    expect(launchEffort('low', true, list, 'haiku')).toEqual({ effort: 'low' });
-    expect(launchEffort('high', true, list, 'haiku')).toEqual({});
-    expect(launchEffort('low', true, list, 'nope')).toEqual({});
-    expect(launchEffort('low', true, undefined, 'haiku')).toEqual({});
-    expect(launchEffort('high', false, list, 'haiku')).toMatchObject({ effort: 'high', warning: expect.stringContaining('does not support effort high') });
-    expect(launchEffort('high', false, undefined, 'haiku')).toEqual({ effort: 'high' });
-    expect(launchEffort(undefined, true, list, 'haiku')).toEqual({});
+    const go = (effort: string | undefined, builtin: boolean, l: ClaudeModelList | undefined, model: string) => launchEffort(effort, builtin, effort ? effortSupport(l, model, effort) : undefined, model);
+    expect(go('low', true, list, 'haiku')).toEqual({ effort: 'low' });
+    expect(go('high', true, list, 'haiku')).toEqual({});
+    expect(go('low', true, list, 'nope')).toEqual({});
+    expect(go('low', true, undefined, 'haiku')).toEqual({});
+    expect(go('high', false, list, 'haiku')).toMatchObject({ effort: 'high', warning: expect.stringContaining('does not support effort high') });
+    expect(go('high', false, undefined, 'haiku')).toEqual({ effort: 'high' });
+    expect(go(undefined, true, list, 'haiku')).toEqual({});
+  });
+
+  it('reads a provider model\'s support from its reasoning efforts', () => {
+    expect(providerEffortSupport({ id: 'q', reasoningEfforts: ['low', 'high'] }, 'high')).toBe(true);
+    expect(providerEffortSupport({ id: 'q', reasoningEfforts: ['low', 'high'] }, 'medium')).toBe(false);
+    expect(providerEffortSupport({ id: 'q', reasoningEfforts: [] }, 'low')).toBe(false); // the model has no effort setting
+    expect(providerEffortSupport({ id: 'q' }, 'low')).toBeUndefined();
+    expect(providerEffortSupport(undefined, 'low')).toBeUndefined();
+  });
+});
+
+describe('provider discovery against a fake server', () => {
+  /** A local HTTP server answering each path with routes[path] (a JSON value, a raw string, or 'hang'). */
+  async function serve(routes: Record<string, unknown>): Promise<{ url: string; hits: string[]; close: () => void }> {
+    const hits: string[] = [];
+    const server = createServer((req, res) => {
+      hits.push(req.url!);
+      const r = routes[req.url!];
+      if (r === 'hang') return;
+      if (r === undefined) return void res.writeHead(404).end('{}');
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(typeof r === 'string' ? r : JSON.stringify(r));
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const close = () => { server.closeAllConnections(); server.close(); };
+    closers.push(close);
+    return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, hits, close };
+  }
+  const closers: (() => void)[] = [];
+  afterEach(() => { for (const c of closers.splice(0)) c(); });
+  const signal = () => new AbortController().signal;
+
+  it('reads ids, windows, efforts and load state from /v1/models/status', async () => {
+    const s = await serve({ '/v1/models/status': { models: [
+      { id: 'Qwen4', loaded: true, max_context_window: 1048576, reasoning_efforts: ['low', 'high', 'xhigh'], model_type: 'llm' },
+      { id: 'plain', loaded: false, max_context_window: null, reasoning_efforts: null },
+      { id: 'undetected', reasoning_efforts: [] }, { name: 'no id' },
+    ] } });
+    expect(await discoverProvider(`${s.url}/`, 2000, signal())).toEqual([
+      { id: 'Qwen4', loaded: true, contextWindow: 1048576, reasoningEfforts: ['low', 'high', 'xhigh'] },
+      { id: 'plain', loaded: false, reasoningEfforts: [] },
+      { id: 'undetected' },
+    ]);
+    expect(s.hits).toEqual(['/v1/models/status']);
+  });
+
+  it('falls back to /v1/models when the status endpoint is missing or malformed', async () => {
+    const missing = await serve({ '/v1/models': { object: 'list', data: [{ id: 'a' }, { id: 'b' }] } });
+    expect(await discoverProvider(missing.url, 2000, signal())).toEqual([{ id: 'a' }, { id: 'b' }]);
+    expect(missing.hits).toEqual(['/v1/models/status', '/v1/models']);
+    const malformed = await serve({ '/v1/models/status': 'not json{', '/v1/models': { data: [{ id: 'a' }] } });
+    expect(await discoverProvider(malformed.url, 2000, signal())).toEqual([{ id: 'a' }]);
+  });
+
+  it('rejects with both reasons when neither endpoint gives models, and on a timeout', async () => {
+    const bad = await serve({ '/v1/models/status': 'not json{', '/v1/models': { data: 'nope' } });
+    await expect(discoverProvider(bad.url, 2000, signal())).rejects.toThrow(/status: the reply is not JSON; .*has no data list/);
+    const slow = await serve({ '/v1/models/status': 'hang', '/v1/models': 'hang' });
+    const started = Date.now();
+    await expect(discoverProvider(slow.url, 200, signal())).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it('caches by base URL, records a failure and never throws', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s = await serve({ '/v1/models/status': { models: [{ id: 'm', max_context_window: 65536 }, { id: 'none', reasoning_efforts: null }] } });
+    const file = join(tmp(), 'provider-models.json'), p = new ProviderModels(file);
+    const models = [{ id: 'm', contextWindow: 65536 }, { id: 'none', reasoningEfforts: [] }];
+    expect(p.list(s.url)).toBeUndefined(); // never waits: the first check runs in the background
+    await vi.waitFor(() => expect(p.get(s.url)?.models).toEqual(models));
+    expect(await p.refresh('http://127.0.0.1:1')).toMatchObject({ error: expect.any(String) });
+    const reloaded = new ProviderModels(file);
+    expect(reloaded.get(s.url)?.models).toEqual(models); // "no effort setting" stays so, not unknown
+    expect(reloaded.get('http://127.0.0.1:1')?.error).toBeTruthy();
   });
 });
 

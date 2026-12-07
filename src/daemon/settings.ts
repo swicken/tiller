@@ -4,9 +4,9 @@ import type http from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { SETTINGS_FIELDS, type ClaudeAccountsSave, type ClaudeConfigDirCheck, type SettingsScope, type SettingsSnapshot, type SettingsUpdate } from '../shared/settings.js';
+import { SETTINGS_FIELDS, type ClaudeAccountsSave, type ClaudeConfigDirCheck, type ClaudeProvidersSave, type SettingsScope, type SettingsSnapshot, type SettingsUpdate } from '../shared/settings.js';
 import { canonicalProject, claudeConfigDir, projectAccount } from './claude-accounts.js';
-import { ConfigFile, DEFAULTS, claudeAccountListError, claudeAccountsError, configEntries, effectiveProfileEntries, loadConfig } from './config.js';
+import { ConfigFile, DEFAULTS, claudeAccountListError, claudeAccountsError, claudeProvidersError, configEntries, effectiveProfileEntries, loadConfig } from './config.js';
 import type { NodeManager } from './manager.js';
 import { expandHome, inside, readBody } from './util.js';
 
@@ -266,6 +266,10 @@ const accountsSchema = z.object({
   scope: z.literal('home'), revision: z.string().min(1), openedWith: z.array(z.string()),
   claudeAccounts: z.object({ account: z.string().optional(), accounts: z.array(z.object({ name: z.string(), configDir: z.string().optional(), create: z.boolean().optional() }).strict()).min(1) }).strict(),
 }).strict();
+const providersSchema = z.object({
+  scope: z.literal('home'), revision: z.string().min(1),
+  claudeProviders: z.array(z.object({ name: z.string(), baseUrl: z.string(), model: z.string().optional(), contextWindow: z.number().optional() }).strict()),
+}).strict();
 /**
  * The effective account's cached models, never waiting on a check (one starts in the background when the list is stale
  * or missing); none while discovery is off, before a first check ends, or when the account is not configured.
@@ -277,10 +281,41 @@ function claudeModelsFor(manager: NodeManager, account: string | undefined): Pic
   const claudeModels = manager.claudeModels.list(dir);
   return claudeModels ? { claudeModels } : {};
 }
+/** The configured local providers with their cached models, never waiting on a check (a stale one starts in the background). */
+function claudeProvidersFor(manager: NodeManager): Pick<SettingsSnapshot, 'claudeProviders' | 'claudeProvidersError'> {
+  const error = claudeProvidersError(manager.home);
+  const claudeProviders = loadConfig(null, manager.home).claude.providers.map((p) => {
+    const discovered = manager.providerModels?.list(p.baseUrl);
+    return { ...p, ...(discovered ? { discovered } : {}) };
+  });
+  return { claudeProviders, ...(error ? { claudeProvidersError: error } : {}) };
+}
+
+/**
+ * Replace claude.providers in the home file from the Settings form. Refused while the file's own list is invalid (that is
+ * fixed in the file, so nothing in it is silently dropped). Each saved provider's models are checked again in the background.
+ */
+export function saveClaudeProviders(manager: NodeManager, save: ClaudeProvidersSave): SettingsSnapshot {
+  const { homePath } = target(manager, 'home');
+  const before = read(homePath);
+  if (revision(before.raw) !== save.revision) throw new SettingsError(409, 'Settings changed; reload before saving');
+  const listError = claudeProvidersError(dirname(homePath));
+  if (listError) throw new SettingsError(422, `${listError}; fix it in the file`);
+  const providers = save.claudeProviders.map(({ name, baseUrl, model, contextWindow }) => ({ name, baseUrl, ...(model ? { model } : {}), ...(contextWindow !== undefined ? { contextWindow } : {}) }));
+  const result = ConfigFile.safeParse({ claude: { providers } });
+  if (!result.success) throw new SettingsError(400, result.error.issues.map((i) => `${i.path.map(String).join('.')}: ${i.message}`).join('; '));
+  const claude = (before.data.claude ?? {}) as Record<string, unknown>;
+  if (providers.length) claude.providers = providers; else delete claude.providers;
+  before.data.claude = claude;
+  writeConfig(homePath, before.data, save.revision);
+  for (const p of providers) void manager.providerModels?.refresh(p.baseUrl);
+  return settingsSnapshot(manager, 'home');
+}
+
 /** This route deliberately uses the admin bearer token alone, never node authentication or MCP. */
 export function settingsApi(manager: NodeManager, isAdmin: (token: string) => boolean) {
   return async (req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> => {
-    const withModels = (s: SettingsSnapshot): SettingsSnapshot => ({ ...s, ...claudeModelsFor(manager, s.claudeAccount?.effective) });
+    const withModels = (s: SettingsSnapshot): SettingsSnapshot => ({ ...s, ...claudeModelsFor(manager, s.claudeAccount?.effective), ...claudeProvidersFor(manager) });
     const reply = (status: number, body: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body)); };
     if (!isAdmin(/^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '')) return reply(401, { error: 'Admin bearer token required' });
     try {
@@ -296,6 +331,7 @@ export function settingsApi(manager: NodeManager, isAdmin: (token: string) => bo
         let data: unknown;
         try { data = JSON.parse(body); } catch { throw new SettingsError(400, 'Expected JSON request body'); }
         if (object(data) && Object.hasOwn(data, 'claudeAccounts')) return reply(200, withModels(saveClaudeAccounts(manager, accountsSchema.parse(data))));
+        if (object(data) && Object.hasOwn(data, 'claudeProviders')) return reply(200, withModels(saveClaudeProviders(manager, providersSchema.parse(data))));
         return reply(200, withModels(updateSettings(manager, updateSchema.parse(data))));
       }
       res.setHeader('Allow', 'GET, POST');

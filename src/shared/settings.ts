@@ -1,5 +1,5 @@
 import { HARNESSES, PROFILES, HARNESS_EFFORTS, EFFORTS } from './harness-policy.js';
-import type { ClaudeModelList } from './protocol.js';
+import type { ClaudeModelList, ProviderModelList } from './protocol.js';
 
 /** Human/admin Settings HTTP contract. null removes an explicit override. */
 export type SettingsScope = 'project' | 'home';
@@ -21,7 +21,15 @@ export interface SettingsSnapshot {
   claudeAccount?: { effective?: string; project?: string };
   /** The models Claude Code lists for claudeAccount.effective (see ClaudeModelList); absent when the daemon does not discover them. */
   claudeModels?: ClaudeModelList;
+  /** Home config claude.providers (empty while that list is invalid), each with its cached discovered models when there are any. */
+  claudeProviders?: (ClaudeProviderEntry & { discovered?: ProviderModelList })[];
+  /** Why the home file's claude.providers is invalid; Settings then leaves fixing it to the file. */
+  claudeProvidersError?: string;
 }
+/** A local model server for Claude nodes (home config claude.providers; see docs/harnesses.md, Local models). */
+export interface ClaudeProviderEntry { name: string; baseUrl: string; model?: string; contextWindow?: number }
+/** POST /api/settings body that replaces claude.providers in the home file. */
+export interface ClaudeProvidersSave { scope: 'home'; revision: string; claudeProviders: ClaudeProviderEntry[] }
 export interface SettingsUpdate { scope: SettingsScope; nodeId?: string; revision: string; changes: Record<string, unknown | null>; /** Required for a project-scope claude.account change. */ homeRevision?: string }
 /**
  * POST /api/settings body that replaces claude.accounts in the home file, matched by name: a kept account keeps its projects.
@@ -33,6 +41,11 @@ export interface ClaudeAccountsSave { scope: 'home'; revision: string; openedWit
 /** A Claude account name (claude.accounts[].name, claude.account), checked by the daemon and the setup form alike. */
 export const CLAUDE_ACCOUNT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 export const CLAUDE_ACCOUNT_NAME_RULE = 'a name is 1-32 letters, digits, _ or -, starting with a letter or digit';
+/** Names Claude Code accepts as --model aliases (checked in Claude Code 2.1.337); a provider named so would hide one. */
+export const CLAUDE_MODEL_ALIASES = ['default', 'best', 'opus', 'sonnet', 'haiku', 'fable', 'mythos', 'opusplan', 'inherit'];
+/** claude.providers[].name: an account-style name that is no Claude model alias and does not start with claude- (any case), checked by the daemon and the form alike. */
+export const isReservedProviderName = (name: string): boolean => CLAUDE_MODEL_ALIASES.includes(name.toLowerCase()) || /^claude-/i.test(name);
+export const CLAUDE_PROVIDER_NAME_RULE = `must not be a Claude model alias (${CLAUDE_MODEL_ALIASES.join(', ')}) or start with claude-`;
 /** GET /api/settings?claudeConfigDir=PATH: what is there (~/ expanded), and why it can never be a configDir (error). */
 export interface ClaudeConfigDirCheck { exists: boolean; directory: boolean; error?: string }
 export interface SettingsField {

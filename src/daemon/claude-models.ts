@@ -5,7 +5,7 @@ import { execFile, spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { findClaudeModel as findModel, type ClaudeModelInfo, type ClaudeModelList } from '../shared/protocol.js';
+import { findClaudeModel as findModel, type ClaudeModelInfo, type ClaudeModelList, type ProviderModelInfo, type ProviderModelList } from '../shared/protocol.js';
 import { buildChildEnv } from './pty.js';
 
 /** signal: aborting it stops the child at once (ClaudeModels.shutdown). */
@@ -107,16 +107,18 @@ export function effortSupport(list: ClaudeModelList | undefined, model: string |
   return m.supportedEffortLevels ? m.supportedEffortLevels.includes(effort) : m.supportsEffort;
 }
 
+/** Whether a provider's discovered model takes `effort`; undefined when the model or its efforts are unknown. */
+export const providerEffortSupport = (m: ProviderModelInfo | undefined, effort: string): boolean | undefined => m?.reasoningEfforts?.includes(effort);
+
 /**
  * The --effort a Claude node launches with. A built-in default (SETTINGS_PROFILE_DEFAULTS) goes only when discovery says the
  * model supports it, since an unsupported --effort can break the launch. One the user or agent chose (spawn, preset or
  * config) goes as given, with a warning when discovery says the model does not support it.
  */
-export function launchEffort(effort: string | undefined, builtin: boolean, list: ClaudeModelList | undefined, model: string | undefined): { effort?: string; warning?: string } {
+export function launchEffort(effort: string | undefined, builtin: boolean, support: boolean | undefined, model: string | undefined): { effort?: string; warning?: string } {
   if (!effort) return {};
-  const support = effortSupport(list, model, effort);
   if (builtin) return support ? { effort } : {};
-  return support === false ? { effort, warning: `Claude Code reports that model ${model ?? 'default'} does not support effort ${effort}; passing it anyway, since it was set explicitly (spawn argument, preset or config)` } : { effort };
+  return support === false ? { effort, warning: `discovery reports that model ${model ?? 'default'} does not support effort ${effort}; passing it anyway, since it was set explicitly (spawn argument, preset or config)` } : { effort };
 }
 
 /** A cached entry as written by refresh, else undefined: the file is the daemon's, but may be hand-edited or from another version. */
@@ -202,5 +204,123 @@ export class ClaudeModels {
   list(configDir?: string): ClaudeModelList | undefined {
     this.refreshIfStale(configDir);
     return this.get(configDir);
+  }
+}
+
+/** The provider cache, in the daemon's home, keyed by base URL. */
+export const PROVIDER_MODELS_FILE = 'provider-models.json';
+const PROVIDER_TIMEOUT_MS = 3_000;
+
+/** A status or list entry's fields tiller uses; undefined without a string id. */
+function providerModel(m: unknown): ProviderModelInfo | undefined {
+  if (!m || typeof m !== 'object' || typeof (m as { id?: unknown }).id !== 'string') return undefined;
+  // The server's names, or this daemon's own cache's.
+  const o = m as Record<string, unknown>, window = o.max_context_window ?? o.contextWindow;
+  // oMLX's reasoning_efforts: null means the model has no effort setting and [] that oMLX did not detect which. The
+  // cache's reasoningEfforts is already decided: [] means none.
+  const efforts = Object.hasOwn(o, 'reasoning_efforts')
+    ? (o.reasoning_efforts === null ? [] : Array.isArray(o.reasoning_efforts) && o.reasoning_efforts.length ? o.reasoning_efforts : undefined)
+    : o.reasoningEfforts;
+  return {
+    id: o.id as string,
+    ...(typeof window === 'number' && Number.isInteger(window) && window > 0 ? { contextWindow: window } : {}),
+    ...(Array.isArray(efforts) ? { reasoningEfforts: efforts.filter((e): e is string => typeof e === 'string') } : {}),
+    ...(typeof o.loaded === 'boolean' ? { loaded: o.loaded } : {}),
+  };
+}
+
+const modelArray = (list: unknown) => (Array.isArray(list) ? list.map(providerModel).filter((m): m is ProviderModelInfo => !!m) : undefined);
+
+/** GET a JSON body, or reject with why. */
+async function getJson(url: string, timeoutMs: number, signal: AbortSignal): Promise<unknown> {
+  const r = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]), headers: { Accept: 'application/json' } });
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  try { return await r.json(); } catch { throw new Error(`${url}: the reply is not JSON`); }
+}
+
+/**
+ * A provider's models: GET <baseUrl>/v1/models/status (oMLX: id, window, efforts, loaded), else GET <baseUrl>/v1/models
+ * (OpenAI shape: ids only). Rejects when neither gives a model list.
+ */
+export async function discoverProvider(baseUrl: string, timeoutMs: number, signal: AbortSignal): Promise<ProviderModelInfo[]> {
+  const base = baseUrl.replace(/\/+$/, '');
+  let why: string;
+  try {
+    const models = modelArray((await getJson(`${base}/v1/models/status`, timeoutMs, signal) as { models?: unknown } | null)?.models);
+    if (models) return models;
+    why = `${base}/v1/models/status has no models list`;
+  } catch (e) { why = (e as Error).message; }
+  if (signal.aborted) throw new Error(STOPPED);
+  try {
+    const models = modelArray((await getJson(`${base}/v1/models`, timeoutMs, signal) as { data?: unknown } | null)?.data);
+    if (models) return models;
+    throw new Error(`${base}/v1/models has no data list`);
+  } catch (e) { throw new Error(signal.aborted ? STOPPED : `${why}; ${(e as Error).message}`); }
+}
+
+/** A cached provider entry as written by refresh, else undefined. */
+function validProviderList(v: unknown): ProviderModelList | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  if (typeof o.checkedAt !== 'number' || !Number.isFinite(o.checkedAt)) return undefined;
+  if (o.models !== undefined && !Array.isArray(o.models)) return undefined;
+  const models = modelArray(o.models);
+  return { checkedAt: o.checkedAt, ...(models ? { models } : {}), ...(typeof o.error === 'string' ? { error: o.error } : {}) };
+}
+
+/** Each provider's discovered models, by base URL: cached, refreshed in the background when stale, never awaited by a launch. */
+export class ProviderModels {
+  private cache: Record<string, ProviderModelList> = {};
+  private loaded = false;
+  private inflight = new Map<string, Promise<ProviderModelList>>();
+  private readonly stop = new AbortController();
+
+  constructor(private readonly file: string, private readonly discover = discoverProvider, private readonly timeoutMs = PROVIDER_TIMEOUT_MS) {}
+
+  /** Stop every running check; nothing is saved after. */
+  shutdown(): void {
+    this.stop.abort();
+  }
+
+  /** The cached list for a provider, whatever its age. */
+  get(baseUrl: string): ProviderModelList | undefined {
+    if (!this.loaded) {
+      this.loaded = true;
+      let data: unknown;
+      try { data = JSON.parse(readFileSync(this.file, 'utf8')); } catch { /* none yet, or unreadable: discover again */ }
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        for (const [key, entry] of Object.entries(data)) {
+          const list = validProviderList(entry);
+          if (list) this.cache[key] = list;
+        }
+      }
+    }
+    return this.cache[baseUrl];
+  }
+
+  /** Check the provider now; concurrent callers share one check. A failure is recorded as its entry; it never throws. */
+  refresh(baseUrl: string): Promise<ProviderModelList> {
+    const running = this.inflight.get(baseUrl);
+    if (running) return running;
+    const check = this.discover(baseUrl, this.timeoutMs, this.stop.signal).then(
+      (models): ProviderModelList => ({ models, checkedAt: Date.now() }),
+      (e): ProviderModelList => ({ error: (e as Error).message, checkedAt: Date.now() }),
+    ).then((entry) => {
+      if (this.stop.signal.aborted) return entry;
+      this.get(baseUrl); // load the file first, so this save keeps the other providers' entries
+      this.cache[baseUrl] = entry;
+      try { writeFileSync(this.file, `${JSON.stringify(this.cache, null, 2)}\n`); } catch (e) { console.error(`tiller: could not save ${this.file}: ${(e as Error).message}`); }
+      if (entry.error) console.error(`tiller: model discovery for provider ${baseUrl} failed: ${entry.error}`);
+      return entry;
+    }).finally(() => this.inflight.delete(baseUrl));
+    this.inflight.set(baseUrl, check);
+    return check;
+  }
+
+  /** The cached list without waiting, starting a background check when it is older than RECHECK_MS or missing. */
+  list(baseUrl: string, now = Date.now()): ProviderModelList | undefined {
+    const prev = this.get(baseUrl);
+    if (!this.stop.signal.aborted && !this.inflight.has(baseUrl) && (!prev || now - prev.checkedAt >= RECHECK_MS)) void this.refresh(baseUrl);
+    return prev;
   }
 }
