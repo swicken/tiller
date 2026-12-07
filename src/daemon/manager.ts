@@ -277,7 +277,8 @@ export class NodeManager extends EventEmitter {
     const rec = this.registry.get(id), rt = this.runtimes.get(id);
     const status = rt?.status;
     if (!rec || !rt || !status) return undefined;
-    const withModel = status.model || !rec.model ? status : { ...status, model: rec.model };
+    // A local provider's node shows its model string as given (`omlx`), not the id Claude reports.
+    const withModel = (status.model && !rec.provider) || !rec.model ? status : { ...status, model: rec.model };
     const s = withModel.effort || !rec.effort ? withModel : { ...withModel, effort: rec.effort };
     const { git, outcome, gate } = rt;
     // The kind checks stay outside the cache: a harness change can turn a Claude node into another.
@@ -956,10 +957,9 @@ export class NodeManager extends EventEmitter {
       this.setStatus(nodeId, reduce(prev, { hook_event_name: 'UserPromptSubmit', prompt_id: ev.payload.turnId }, now));
     } else if (ev.event === 'turn.complete') {
       const model = ev.payload.usage?.model;
-      const rec = this.registry.get(nodeId);
-      // A local provider's node shows its model string as given (rec.model), not the id it resolved to.
-      let base = typeof model === 'string' && model !== prev.model && !rec?.provider ? { ...prev, model } : prev;
+      let base = typeof model === 'string' && model !== prev.model ? { ...prev, model } : prev;
       // Claude's Stop hook owns its final message; other harnesses report it here.
+      const rec = this.registry.get(nodeId);
       if (rec && isAgentKind(rec.kind) && harnessFor(rec) !== 'claude') {
         rt.lastHookAt = now;
         rt.starting = false;
@@ -995,7 +995,7 @@ export class NodeManager extends EventEmitter {
         this.logEvent(nodeId, 'cost', { usd: cost.usd, ...(context ? { contextPct: context.percent } : {}) });
       }
       this.setStatus(nodeId, { ...prev,
-        ...('model' in ev.payload && typeof ev.payload.model === 'string' && !local ? { model: ev.payload.model } : {}),
+        ...('model' in ev.payload && typeof ev.payload.model === 'string' ? { model: ev.payload.model } : {}),
         contextPct: context?.percent ?? prev.contextPct, contextTokens: context?.tokens ?? prev.contextTokens, contextWindow: context?.window ?? prev.contextWindow, costUsd: cost?.usd ?? prev.costUsd,
       });
     }
