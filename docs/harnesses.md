@@ -428,9 +428,10 @@ each checked in Claude Code 2.1.337:
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_ATTRIBUTION_HEADER=0` (keeps the
   prompt prefix stable for the server's prefix cache), `CLAUDE_CODE_AUTO_MODE_SERVER=0` and
   `API_TIMEOUT_MS=3000000` (loading a model and prefilling a long prompt can take minutes).
-- `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, the provider's `contextWindow` for its default model, or
-  else the window the server reports for the model, and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` when that is between 100k and 1M
-  tokens. With neither known, Claude Code assumes 1M tokens for a model it does not recognize.
+- `CLAUDE_CODE_MAX_CONTEXT_TOKENS`: for the provider's default model, however it is named
+  (`omlx` or `omlx/<default id>`), the provider's `contextWindow`; otherwise, or without one,
+  the window the server reports for the model. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set
+  to the same value when it is between 100k and 1M tokens. With neither known, Claude Code assumes 1M tokens for a model it does not recognize.
 - In the node's settings, `useAutoModeDuringPlan: false` (a local prefill can outlast the
   plan-mode classifier) and a deny rule for the `LSP` tool, whose schema would otherwise join
   the prompt mid-session and re-prefill it. The rule adds to a preset's tool restrictions.

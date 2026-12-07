@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -447,11 +447,25 @@ describe('NodeManager harness delegation and lifecycle', () => {
       expect(kill).not.toHaveBeenCalled(); // checked before the node is stopped
       const err = vi.spyOn(console, 'error').mockImplementation(() => {});
       setProviders([{ name: 'omlx', baseUrl: 'not a url' }]);
+      const records = m.registry.list().length, spawns = vi.mocked(PtySession.spawn).mock.calls.length;
+      const sessions = () => (existsSync(join(home, 'sessions')) ? readdirSync(join(home, 'sessions')).length : 0), dirs = sessions();
       await expect(claude({ model: 'omlx' })).rejects.toThrow(/claude.providers .* is invalid/);
+      // Refused before the record exists: no record, process or session directory is left behind.
+      expect([m.registry.list().length, vi.mocked(PtySession.spawn).mock.calls.length, sessions()]).toEqual([records, spawns, dirs]);
       // Claude models still launch while the list is invalid.
       await claude({ model: 'opus' });
       expect(modelArg()).toBe('opus');
       err.mockRestore();
+    });
+
+    it('clears the provider when a restart resolves a model that names none', async () => {
+      writeFileSync(join(home, 'config.json'), JSON.stringify({ claude: { providers: [{ name: 'omlx', baseUrl, model: 'Qwen4' }] }, profiles: { claude: { mechanical: { model: 'omlx' } } } }));
+      const node = await claude({ profile: 'mechanical' });
+      expect(m.registry.get(node.id)!.provider).toBe('omlx');
+      writeFileSync(join(home, 'config.json'), JSON.stringify({ claude: { providers: [{ name: 'omlx', baseUrl, model: 'Qwen4' }] }, profiles: { claude: { mechanical: { model: 'haiku' } } } }));
+      expect(m.restart(node.id)).toEqual({ ok: true });
+      expect(m.registry.get(node.id)).toMatchObject({ model: 'haiku', provider: undefined });
+      expect(lastSpec().env).not.toHaveProperty('ANTHROPIC_BASE_URL');
     });
 
     it('matches the provider name in any case, and applies the configured window to the default model only', async () => {

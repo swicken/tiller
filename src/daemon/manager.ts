@@ -429,6 +429,8 @@ export class NodeManager extends EventEmitter {
     });
     const sourceProvider = req.followup?.provider ?? from?.provider;
     if (adapter?.id === 'claude' && sourceProvider) this.checkStaysLocal(sourceProvider, model, req.followup ? 'follow up' : 'fork');
+    // What launch would refuse (a provider gone or the list invalid), refused before the record and session directory exist.
+    if (adapter?.id === 'claude') this.providerOf({ model, provider: sourceProvider });
     this.checkLimits(req, config.limits);
     this.checkDependencies(req);
     if (req.base && isolation !== 'worktree') throw new Error('base is for isolation "worktree" only');
@@ -735,7 +737,7 @@ export class NodeManager extends EventEmitter {
       this.registry.update(id, { kind: 'agent', harness, sessionId, transcriptPath: undefined,
         previousSessions: sessionChain(rec), sessionHistory,
         credentialGeneration: randomUUID(), model: defaults.model, effort: defaults.effort, effortSource: defaults.effort === undefined ? undefined : nodeBuiltinEffort(config, harness, rec) ? 'builtin' : 'chosen', explicit: [], permissionMode: undefined, preset: undefined,
-        forkSession: undefined, lastCost: undefined });
+        forkSession: undefined, lastCost: undefined, provider: undefined });
       clearTimeout(rt.interruptTimer);
       rt.lastHookAt = rt.turnStart = rt.lastCostEvent = undefined;
       rt.starting = false;
@@ -1259,7 +1261,7 @@ export class NodeManager extends EventEmitter {
    * the provider's default model, else the discovered one. Throws rather than let the session reach Anthropic when the model names a provider that is no
    * longer configured (the one recorded at its last launch, or any while claude.providers is invalid).
    */
-  private providerOf(rec: NodeRecord): ProviderLaunch | undefined {
+  private providerOf(rec: Pick<NodeRecord, 'model' | 'provider'>): ProviderLaunch | undefined {
     const name = rec.model?.split('/')[0] ?? '';
     const listError = claudeProvidersError(this.home);
     const found = resolveProviderModel(loadConfig(null, this.home).claude.providers, rec.model);
