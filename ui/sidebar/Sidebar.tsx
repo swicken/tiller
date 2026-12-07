@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { send } from '../conn';
+import { BusPanel } from '../agora/BusPanel';
 import { HistoryPanel } from '../transcript/History';
 import { Icon } from '../controls/icons';
 import { NodeRow } from './NodeRow';
@@ -7,7 +8,7 @@ import { SessionSwitcher } from './SessionSwitcher';
 import { SidebarInspector } from './SidebarInspector';
 import { SidebarResize } from './SidebarResize';
 import { flattenSession, type Row } from './tree';
-import { selectNode, toggleCollapsed, toggleHistory, useStore } from '../store';
+import { selectNode, toggleBus, toggleCollapsed, toggleHistory, useStore } from '../store';
 import { readPref, writePref } from '../prefs';
 
 const DETAILS_KEY = 'tl.sidebarDetails';
@@ -46,6 +47,7 @@ export function Sidebar({ onSettings }: { onSettings: () => void }) {
   const selected = useStore((s) => s.selected);
   const exited = useStore((s) => Object.values(s.nodes).filter((n) => n.status.exited).length);
   const node = useStore((s) => s.selected ? s.nodes[s.selected] ?? null : null);
+  const agora = useStore((s) => s.agora);
   const [detailsOpen, setDetailsOpen] = useState(readSidebarDetails);
   const detailsButton = useRef<HTMLButtonElement>(null);
   const restoreDetailsFocus = useRef(false);
@@ -53,7 +55,13 @@ export function Sidebar({ onSettings }: { onSettings: () => void }) {
   const tree = useRef<HTMLDivElement>(null);
   const tabStop = rows.some((r) => r.node.id === selected) ? selected : rows[0]?.node.id;
   const history = useStore((s) => s.historyOpen);
+  const busUp = agora?.available === true;
+  const bus = useStore((s) => s.busOpen) && busUp;
   const panelOpen = useStore((s) => s.panel);
+  const revealCard = useStore((s) => s.agoraReveal);
+
+  // An item chip asked for the card: show the details, where the card scrolls itself into view.
+  useEffect(() => { if (revealCard && !detailsOpen) changeDetails(true); }, [revealCard]);
 
   useEffect(() => {
     if (restoreDetailsFocus.current) {
@@ -75,13 +83,13 @@ export function Sidebar({ onSettings }: { onSettings: () => void }) {
   return (
     <aside className="sidebar">
       <SessionSwitcher />
-      {history ? <HistoryPanel /> : (
+      {history ? <HistoryPanel /> : bus ? <BusPanel /> : (
         <div className="sidebar-session-body">
           <div className="tree" role="tree" aria-label="Session nodes" tabIndex={rows.length ? -1 : 0} ref={tree} onKeyDown={(e) => onKey(e, rows, selected)}>
             {rows.map((r) => <NodeRow key={r.node.id} row={r} tabStop={r.node.id === tabStop} />)}
             {!rows.length && <p className="hint">Choose New session to start an agent or terminal.</p>}
           </div>
-          {detailsOpen ? <SidebarInspector node={node} onClose={() => { restoreDetailsFocus.current = true; changeDetails(false); }} /> :
+          {detailsOpen ? <SidebarInspector node={node} agora={agora} onClose={() => { restoreDetailsFocus.current = true; changeDetails(false); }} /> :
             <button ref={detailsButton} className="details-reopen" aria-expanded={false} aria-controls="sidebar-inspector"
               onClick={() => { restoreDetailsFocus.current = true; changeDetails(true); }}><Icon name="chevron" size={12} />Show details</button>}
         </div>
@@ -94,6 +102,7 @@ export function Sidebar({ onSettings }: { onSettings: () => void }) {
         <button className={`btn hist${history ? ' on' : ''}`} aria-pressed={history} onClick={toggleHistory} title="History: closed nodes to read, follow up or fork" aria-label="History">
           <Icon name="history" size={14} />History
         </button>
+        {busUp && <button className={`btn${bus ? ' on' : ''}`} aria-pressed={bus} onClick={toggleBus} title="Agora bus: needs, stuck, landed and who is on">Bus</button>}
       </footer>
       <SidebarResize panelOpen={panelOpen} />
     </aside>

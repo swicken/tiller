@@ -118,3 +118,15 @@ it('keeps an explicit historical selection across another switch and rejects its
   applyServer({ t: 'transcript', id: 'root', sessionId: 'earlier-claude', ...historical });
   expect(view(render())?.props.data).toEqual(updated);
 });
+
+it('shows Agora frames as bus messages only while Agora is available', () => {
+  render();
+  applyServer({ t: 'transcript', id: 'root', sessionId: 'claude-session', ...claude });
+  const agora = () => view(render())?.props.agora;
+  update(() => ({ agora: undefined }));
+  expect(agora()).toBe(false);
+  update(() => ({ agora: { available: false, reason: 'disabled' } }));
+  expect(agora()).toBe(false);
+  update(() => ({ agora: { available: true, member: 'kevin', connected: true } }));
+  expect(agora()).toBe(true);
+});

@@ -12,6 +12,12 @@ vi.mock('react', async (original) => ({
   useLayoutEffect: (effect: () => (() => void) | undefined) => hooks.effects.push(effect),
 }));
 
+vi.mock('../conn', () => ({ send: vi.fn() }));
+vi.mock('../store', async (original) => {
+  const store = await original<typeof import('../store')>();
+  return { ...store, useStore: (select: (state: ReturnType<typeof store.getState>) => unknown) => select(store.getState()) };
+});
+
 let stored: Map<string, string>;
 beforeEach(() => {
   hooks.updates.length = 0;
@@ -185,4 +191,38 @@ it('warns when the daemon reports the repository now uses another account, inclu
   expect(html({ ...mk('a', null, 0), repoAccount: 'work' })).toContain('Runs in Claude&#x27;s default home (~/.claude); this repository now uses work.');
   // null is the default home, never an account literally named "default"
   expect(html({ ...mk('a', null, 0), account: 'work', repoAccount: null })).toContain('Runs in work; this repository now uses Claude&#x27;s default home (~/.claude).');
+});
+
+describe('Agora section', () => {
+  const up = { available: true as const, member: 'swicken', connected: true };
+  const on = { onBus: true as const, alias: 'swicken/jay', item: 'SymmakOS/agora#424', idle: true, queued: 1, needs: 2 };
+  type Props = Parameters<typeof SidebarInspector>[0];
+  const withBus = (node: Props['node'], agora?: Props['agora']) => renderToStaticMarkup(<SidebarInspector node={node} agora={agora} onClose={() => {}} />);
+
+  it('renders only when the bus is available and the node has an agora field', () => {
+    const plain = withBus(mk('a', null, 0));
+    expect(withBus({ ...mk('a', null, 0), agora: on })).toBe(plain);
+    expect(withBus({ ...mk('a', null, 0), agora: on }, { available: false, reason: 'not-installed' })).toBe(plain);
+    expect(withBus(mk('a', null, 0), up)).toBe(plain);
+  });
+
+  it('lists alias, item, needs, queued, listener, member and connection', () => {
+    const output = withBus({ ...mk('a', null, 0), agora: on }, up);
+    for (const text of ['<h3>Agora</h3>', 'swicken/jay', 'SymmakOS/agora#424', '<dt>Open needs</dt><dd><span class="warn">2</span>', '1 bus message<', 'Idle (parked)',
+      '<dt>Member</dt><dd>swicken</dd>', '<dt>Connection</dt><dd>Connected</dd>']) expect(output).toContain(text);
+  });
+
+  it('leaves out the listener when Agora does not say whether the session is idle', () => {
+    const { idle: _idle, ...unknown } = on;
+    const output = withBus({ ...mk('a', null, 0), agora: unknown }, up);
+    expect(output).not.toContain('<dt>Listener</dt>');
+    expect(output).not.toContain('Active');
+  });
+
+  it('says offline when disconnected, and not on the bus for an off-bus session', () => {
+    const output = withBus({ ...mk('a', null, 0), agora: { onBus: false } }, { ...up, connected: false });
+    expect(output).toContain('Not on the bus');
+    expect(output).toContain('<span class="warn">Offline</span>');
+    expect(output).not.toContain('<dt>Alias</dt>');
+  });
 });

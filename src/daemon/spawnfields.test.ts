@@ -47,3 +47,10 @@ describe('spawn effort vocabulary', () => {
     for (const effort of ['', 'extreme', 'HIGH', null, 1]) expect(SPAWN_FIELDS.effort.safeParse(effort).success).toBe(false);
   });
 });
+
+describe('spawn item', () => {
+  it('accepts an Agora item key and rejects one that could read as a flag or carries whitespace', () => {
+    expect(SPAWN_FIELDS.item.parse('SymmakOS/agora#424')).toBe('SymmakOS/agora#424');
+    for (const bad of ['-x', '--', 'a b', 'a\nb', '', 'x'.repeat(129)]) expect(SPAWN_FIELDS.item.safeParse(bad).success).toBe(false);
+  });
+});

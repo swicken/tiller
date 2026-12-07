@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { elements, type Element } from '../test-tree';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -6,9 +6,10 @@ import { Sidebar, readSidebarDetails, saveSidebarDetails } from './Sidebar';
 import { SidebarInspector } from './SidebarInspector';
 import { App } from '../App';
 import { NodeRow } from './NodeRow';
+import { ItemChip } from '../agora/ItemChip';
 import { SessionSwitcher } from './SessionSwitcher';
 import { RenameInput } from '../controls/RenameInput';
-import { getState, setRenaming, update } from '../store';
+import { applyServer, getState, setRenaming, update } from '../store';
 import { send } from '../conn';
 import { mk } from '../fixtures';
 import type { NodeView } from '../../src/shared/protocol';
@@ -440,4 +441,117 @@ it('keeps Cmd+0 as the tree entry point without selecting or opening node action
   expect(getState().selected).toBe('child');
   expect(getState().dialog).toBeNull();
   vi.unstubAllGlobals();
+});
+
+describe('Agora row signals', () => {
+  const on = { onBus: true as const, alias: 'swicken/jay', item: 'SymmakOS/agora#424', idle: false, queued: 2, needs: 3 };
+  const row = (node: NodeView) => renderToStaticMarkup(<NodeRow row={{ node, depth: 0, hasChildren: false, collapsed: false, descendants: [], guides: [], last: true }} />);
+  const up = { available: true as const, member: 'swicken', connected: true };
+
+  it('renders nothing Agora, not even an empty signals line, while the bus is absent', () => {
+    for (const agora of [undefined, { available: false as const, reason: 'no-daemon' as const }]) {
+      applyServer({ t: 'snapshot', nodes: [a], ...(agora && { agora }) });
+      expect(row({ ...a, agora: on })).toBe(row(a));
+      expect(row({ ...a, agora: on })).not.toContain('row-signals');
+    }
+  });
+
+  it('shows the short alias and item with full keys in titles, the needs badge and the queued dot', () => {
+    applyServer({ t: 'snapshot', nodes: [a], agora: up });
+    const html = row({ ...a, agora: on });
+    expect(html).toContain('title="Agora alias: swicken/jay">jay</span>');
+    expect(html).toMatch(/<button type="button" class="count agora agora-item" aria-label="Agora item SymmakOS\/agora#424: show its card" title="Holds Agora item: SymmakOS\/agora#424. Click for its card">agora#424<\/button>/);
+    expect(html).toContain('>3 needs</span>');
+    expect(html).toContain('aria-label="2 bus messages queued"');
+    const quiet = row({ ...a, agora: { onBus: true, alias: 'swicken/kay', item: 'github-intake', idle: true, queued: 0, needs: 0 } });
+    expect(quiet).toContain('>github-intake</button>');
+    expect(quiet).not.toContain('need');
+    expect(quiet).not.toContain('agora-queued');
+  });
+
+  it('the item chip selects its node and reveals the card; Alt- or Cmd-click opens a known web link instead', () => {
+    const b = mk('b', null, 1);
+    applyServer({ t: 'snapshot', nodes: [a, { ...b, agora: on }], agora: up });
+    const ev = (mods: { altKey?: boolean; metaKey?: boolean } = {}) => ({ altKey: false, metaKey: false, stopPropagation: vi.fn(), preventDefault: vi.fn(), ...mods });
+    const chip = () => ItemChip({ nodeId: 'b', item: on.item });
+    update(() => ({ selected: 'a', agoraReveal: false }));
+    const plain = ev();
+    chip().props.onClick(plain);
+    expect(plain.stopPropagation).toHaveBeenCalled(); // the row's own click does not run as well
+    expect(getState()).toMatchObject({ selected: 'b', agoraReveal: true });
+
+    // Without a card the link is unknown, so Alt-click also shows the card.
+    update(() => ({ selected: 'a', agoraReveal: false }));
+    chip().props.onClick(ev({ altKey: true }));
+    expect(getState()).toMatchObject({ selected: 'b', agoraReveal: true });
+
+    const open = vi.fn();
+    vi.stubGlobal('window', { open });
+    update(() => ({ selected: 'a', agoraReveal: false, agoraCard: { item: on.item, card: { item: on.item, needs: [], link: 'https://agora.example/424' } } }));
+    expect(chip().props.title).toContain('Alt- or Cmd-click opens it');
+    chip().props.onClick(ev({ metaKey: true }));
+    chip().props.onKeyDown({ key: 'Enter', ...ev({ altKey: true }) });
+    expect(open.mock.calls).toEqual([['https://agora.example/424', '_blank', 'noopener,noreferrer'], ['https://agora.example/424', '_blank', 'noopener,noreferrer']]);
+    expect(getState()).toMatchObject({ selected: 'a', agoraReveal: false });
+
+    // A link that is not http(s) never opens; the chip shows the card instead.
+    update(() => ({ agoraCard: { item: on.item, card: { item: on.item, needs: [], link: 'javascript:alert(1)' } } }));
+    chip().props.onClick(ev({ altKey: true }));
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(getState().agoraReveal).toBe(true);
+    vi.unstubAllGlobals();
+    update(() => ({ agoraCard: null, agoraReveal: false }));
+  });
+
+  it('the sidebar opens its details when a chip asks for the card', () => {
+    hooks.effects.length = 0;
+    hooks.setOpen.mockClear();
+    update(() => ({ agoraReveal: true, historyOpen: false }));
+    vi.stubGlobal('document', { activeElement: null });
+    Sidebar({ onSettings: () => {} });
+    hooks.effects.forEach((fn) => fn());
+    expect(hooks.setOpen).toHaveBeenCalledWith(true);
+    vi.unstubAllGlobals();
+    update(() => ({ agoraReveal: false }));
+  });
+
+  it('marks the lead node with a lead chip naming the member’s lead, and no other node', () => {
+    applyServer({ t: 'snapshot', nodes: [a], agora: up });
+    const lead = row({ ...a, agora: { ...on, lead: true } });
+    expect(lead).toContain('<span role="note" class="count agora-lead" aria-label="Agora lead" title="swicken/lead: this node is your Agora lead">♛ lead</span>');
+    expect(row({ ...a, agora: on })).not.toContain('agora-lead');
+    applyServer({ t: 'agora', state: { available: false, reason: 'disabled' } });
+    expect(row({ ...a, agora: { ...on, lead: true } })).not.toContain('lead');
+  });
+
+  it('offers Bus in the footer only while Agora is available, and shows the panel in place of the tree', () => {
+    const footer = () => elements(find(Sidebar({ onSettings: () => {} }), (el) => el.type === 'footer')).filter((el) => el.type === 'button');
+    vi.stubGlobal('document', { activeElement: null });
+    for (const agora of [undefined, { available: false as const, reason: 'no-team' as const }]) {
+      applyServer({ t: 'snapshot', nodes: [a], ...(agora && { agora }) });
+      update(() => ({ busOpen: true }));
+      expect(footer().map((el) => el.props.children)).not.toContain('Bus');
+      expect(elements(Sidebar({ onSettings: () => {} })).some((el) => el.props.role === 'tree')).toBe(true);
+    }
+    applyServer({ t: 'snapshot', nodes: [a], agora: up });
+    update(() => ({ busOpen: false, historyOpen: true }));
+    footer().find((el) => el.props.children === 'Bus')!.props.onClick();
+    expect(getState()).toMatchObject({ busOpen: true, historyOpen: false });
+    expect(elements(Sidebar({ onSettings: () => {} })).some((el) => el.props.role === 'tree')).toBe(false);
+    vi.unstubAllGlobals();
+    update(() => ({ busOpen: false }));
+  });
+
+  it('shows no row signals for a session that is not on the bus', () => {
+    applyServer({ t: 'snapshot', nodes: [a], agora: up });
+    expect(row({ ...a, agora: { onBus: false } })).toBe(row(a));
+  });
+
+  it('follows agora messages: the bus going away hides the signals again', () => {
+    applyServer({ t: 'snapshot', nodes: [a] });
+    applyServer({ t: 'agora', state: up });
+    expect(row({ ...a, agora: on })).toContain('>jay<');
+    applyServer({ t: 'agora', state: { available: false, reason: 'disabled' } });
+    expect(row({ ...a, agora: on })).not.toContain('jay');
+  });
 });

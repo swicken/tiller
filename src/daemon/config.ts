@@ -158,6 +158,15 @@ export const ConfigFile = z.object({
     stallMinutes: z.number().positive().optional(),
     maxMessagesPer10Min: z.number().int().positive().optional(),
   }).strict().optional(),
+  /**
+   * Home file only. Agora, the team bus (docs/agora.md). enabled: "auto" (or "on", true) uses it when the `agora` CLI is on
+   * PATH; "off" (or false) never runs it. Settings saves the words; JSON booleans keep working. pollSeconds: how often `agora status` is read while it is available and a UI client is connected or a node is live. lead: the first live orchestrator (a root Claude node with role orchestrator, not started by `tl agora-launch`) takes the member's lead (`agora lead`).
+   */
+  agora: z.object({
+    enabled: z.union([z.enum(['auto', 'on', 'off']), z.boolean()]).optional(),
+    pollSeconds: z.number().positive().optional(),
+    lead: z.boolean().optional(),
+  }).strict().optional(),
 }).strict();
 type ConfigFile = z.infer<typeof ConfigFile>;
 
@@ -195,6 +204,7 @@ export const DEFAULTS = {
   'notifications.kinds.needsYou': 'sound', 'notifications.kinds.errored': 'silent', 'notifications.kinds.done': 'banner', 'notifications.kinds.exited': 'silent', 'notifications.kinds.approval': 'sound',
   'notifications.treeDoneSummary': true, 'notifications.quietHours': undefined,
   'limits.maxDepth': 3, 'limits.maxChildren': 8, 'limits.stallMinutes': 5, 'limits.maxMessagesPer10Min': 20,
+  'agora.enabled': 'auto', 'agora.pollSeconds': 5, 'agora.lead': false,
 } satisfies Flat;
 
 type Defaulted = { [K in Key]: (typeof DEFAULTS)[K] extends undefined ? never : K }[Key];
@@ -225,7 +235,9 @@ function readLayer(path: string, isHome: boolean): ConfigFile | undefined {
   let data: any;
   try { data = JSON.parse(raw); } catch (err) { warn(path, (err as Error).message); return undefined; }
   const bad: string[] = [];
-  if (!isHome && data?.daemon !== undefined) { delete data.daemon; bad.push('daemon: read from the home file only'); }
+  for (const group of ['daemon', 'agora'] as const) {
+    if (!isHome && data?.[group] !== undefined) { delete data[group]; bad.push(`${group}: read from the home file only`); }
+  }
   for (const key of ['accounts', 'account', 'providers'] as const) {
     if (!isHome && data?.claude?.[key] !== undefined) {
       delete data.claude[key];

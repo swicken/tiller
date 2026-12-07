@@ -36,6 +36,7 @@ describe('loadConfig', () => {
       daemon: { resumeOnStart: true, resumeMaxAgeDays: 7, sessionsKeepDays: 14, digestAfterMinutes: 30, maxLiveNodes: 20, maxWorking: 4 },
       limits: { maxDepth: 3, maxChildren: 2, stallMinutes: 2, maxMessagesPer10Min: 20 },
       notifications: { kinds: { needsYou: 'sound', errored: 'silent', done: 'silent', exited: 'silent', approval: 'sound' }, treeDoneSummary: true, quietHours: '22:00-07:00' },
+      agora: { enabled: 'auto', pollSeconds: 5, lead: false },
     });
     const sources = Object.fromEntries(Object.entries(configEntries(cwd, homeDir)).map(([k, e]) => [k, e.source]));
     expect(sources).toEqual({
@@ -49,6 +50,7 @@ describe('loadConfig', () => {
       'notifications.kinds.needsYou': 'default', 'notifications.kinds.done': proj, 'notifications.kinds.errored': 'default', 'notifications.kinds.exited': home, 'notifications.kinds.approval': 'default',
       'notifications.treeDoneSummary': 'default', 'notifications.quietHours': home,
       'limits.maxDepth': 'default', 'limits.maxChildren': proj, 'limits.stallMinutes': home, 'limits.maxMessagesPer10Min': 'default',
+      'agora.enabled': 'default', 'agora.pollSeconds': 'default', 'agora.lead': 'default',
     });
     expect(configEntries(cwd, homeDir)['gate.timeoutMinutes']).toEqual({ value: 10, source: 'default' });
   });
@@ -149,6 +151,7 @@ describe('loadConfig', () => {
       [JSON.stringify({ worktrees: { taskBranch: 'tl/task' }, limits: { maxChildren: 2 } }), 'worktrees.taskBranch: must contain {slug}'],
       [JSON.stringify({ notifications: { quietHours: '22-7' }, limits: { maxChildren: 2 } }), 'notifications.quietHours'],
       [JSON.stringify({ daemon: { maxWorking: 1 }, limits: { maxChildren: 2 } }), 'daemon: read from the home file only'],
+      [JSON.stringify({ agora: { enabled: false }, limits: { maxChildren: 2 } }), 'agora: read from the home file only'],
     ];
     for (const [bad, named] of cases) {
       const { cwd, homeDir } = setup(bad, JSON.stringify({ roles: { worker: { effort: 'low' } }, approvals: { close: 'always' }, daemon: { maxWorking: 3 } }));
