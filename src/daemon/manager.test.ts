@@ -405,7 +405,7 @@ describe('NodeManager harness delegation and lifecycle', () => {
     const modelArg = () => { const a = lastArgs(), i = a.indexOf('--model'); return i < 0 ? undefined : a[i + 1]; };
     beforeEach(async () => {
       setProviders([{ name: 'omlx', baseUrl, model: 'Qwen4' }]);
-      writeFileSync(join(home, 'provider-models.json'), JSON.stringify({ [baseUrl]: { checkedAt: Date.now(), models: [{ id: 'Qwen4', contextWindow: 262144, reasoningEfforts: ['high'] }] } }));
+      writeFileSync(join(home, 'provider-models.json'), JSON.stringify({ [baseUrl]: { checkedAt: Date.now(), models: [{ id: 'Qwen4', contextWindow: 1048576, reasoningEfforts: ['high'] }, { id: 'Small', contextWindow: 128000 }] } }));
       await m.shutdown();
       const discover = vi.fn(async () => { throw new Error('not called'); });
       m = new NodeManager({ home, shell: '/bin/sh', providerModels: new ProviderModels(join(home, 'provider-models.json'), discover) });
@@ -415,7 +415,7 @@ describe('NodeManager harness delegation and lifecycle', () => {
       const node = await claude({ profile: 'mechanical', model: 'omlx' }); // built-in effort low: the model serves only high
       expect(modelArg()).toBe('Qwen4');
       expect(effortArg()).toBeUndefined();
-      expect(lastSpec().env).toMatchObject({ ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_MODEL: 'Qwen4', CLAUDE_CODE_SUBAGENT_MODEL: 'Qwen4', CLAUDE_CODE_MAX_CONTEXT_TOKENS: '262144' });
+      expect(lastSpec().env).toMatchObject({ ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_MODEL: 'Qwen4', CLAUDE_CODE_SUBAGENT_MODEL: 'Qwen4' });
       expect(m.registry.get(node.id)).toMatchObject({ model: 'omlx', provider: 'omlx' });
       const settings = JSON.parse(readFileSync(join(m.nodeDir(node.id), 'settings.json'), 'utf8'));
       expect(settings).toMatchObject({ useAutoModeDuringPlan: false, permissions: { deny: ['LSP'] } });
@@ -423,10 +423,9 @@ describe('NodeManager harness delegation and lifecycle', () => {
       expect(m.view(node.id)).toMatchObject({ model: 'omlx', status: { model: 'omlx', costUsd: 0 } });
       expect(m.view(node.id)!.spentUsd ?? 0).toBe(0);
       expect(m.usage).toBeUndefined(); // the measure's rate limits are not the account's
-      // A chosen effort the model serves is passed; <provider>/<id> picks another model, with its window unknown.
+      // A chosen effort the model serves is passed; <provider>/<id> picks another model.
       await claude({ model: 'omlx/Other', effort: 'high' });
       expect([modelArg(), effortArg()]).toEqual(['Other', 'high']);
-      expect(lastSpec().env).not.toHaveProperty('CLAUDE_CODE_MAX_CONTEXT_TOKENS');
     });
 
     it('leaves a Claude model\'s launch and spend as they were', async () => {
@@ -468,14 +467,21 @@ describe('NodeManager harness delegation and lifecycle', () => {
       expect(lastSpec().env).not.toHaveProperty('ANTHROPIC_BASE_URL');
     });
 
-    it('matches the provider name in any case, and applies the configured window to the default model only', async () => {
-      setProviders([{ name: 'Omlx', baseUrl, model: 'Qwen4', contextWindow: 50000 }]);
-      await claude({ model: 'omlx' });
-      expect(lastSpec().env).toMatchObject({ ANTHROPIC_BASE_URL: baseUrl, CLAUDE_CODE_MAX_CONTEXT_TOKENS: '50000' });
-      await claude({ model: 'OMLX/Qwen4' });
-      expect(lastSpec().env).toMatchObject({ CLAUDE_CODE_MAX_CONTEXT_TOKENS: '50000' });
-      await claude({ model: 'omlx/Other' });
-      expect(lastSpec().env).not.toHaveProperty('CLAUDE_CODE_MAX_CONTEXT_TOKENS');
+    it('gives a provider model the server\'s window capped at 200,000 tokens, unless config sets the default model\'s', async () => {
+      const windows = () => [lastSpec().env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, lastSpec().env.CLAUDE_CODE_AUTO_COMPACT_WINDOW];
+      await claude({ model: 'omlx' }); // the server reports 1M
+      expect(windows()).toEqual(['200000', '200000']);
+      await claude({ model: 'omlx/Small' }); // 128k
+      expect(windows()).toEqual(['128000', '128000']);
+      await claude({ model: 'omlx/Other' }); // none reported
+      expect(windows()).toEqual(['200000', '200000']);
+      setProviders([{ name: 'Omlx', baseUrl, model: 'Qwen4', contextWindow: 500000 }]);
+      await claude({ model: 'omlx' }); // matched in any case
+      expect([lastSpec().env.ANTHROPIC_BASE_URL, ...windows()]).toEqual([baseUrl, '500000', '500000']);
+      await claude({ model: 'OMLX/Qwen4' }); // the default model, however it is named
+      expect(windows()).toEqual(['500000', '500000']);
+      await claude({ model: 'omlx/Small' }); // other models keep the default rule
+      expect(windows()).toEqual(['128000', '128000']);
     });
 
     /** A node whose session has started (transcriptPath comes with SessionStart), with Claude reporting the resolved id. */

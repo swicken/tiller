@@ -145,7 +145,9 @@ export function updateSettings(manager: NodeManager, update: SettingsUpdate): Se
     }
   }
   for (const [key, value] of Object.entries(changes)) {
-    if (scope === 'project' && key.startsWith('daemon.')) throw new SettingsError(400, 'daemon settings are home-only');
+    for (const group of ['daemon', 'agora']) {
+      if (scope === 'project' && key.startsWith(`${group}.`)) throw new SettingsError(400, `${group} settings are home-only`);
+    }
     validate(key, value);
   }
   for (const [key, value] of Object.entries(changes)) {

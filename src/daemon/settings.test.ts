@@ -142,11 +142,18 @@ describe('settings persistence', () => {
     expect(h.inherited['profiles.claude.reviewer.model']).toEqual({ value: 'home-worker', source: join(home, 'config.json') });
   });
   it('rejects invalid leaves, groups, unknown keys and home-only project changes', () => {
-    for (const changes of [{ 'limits.maxDepth': -1 }, { limits: {} }, { 'unknown.key': true }, { 'daemon.maxWorking': 2 }, { 'worktrees.taskBranch': 'bad' }, { 'gate.command': '' }, { 'profiles.codex.explorer.effort': 'invalid' }, { 'profiles.codex.reviewer.effort': 'max' }]) {
+    for (const changes of [{ 'limits.maxDepth': -1 }, { limits: {} }, { 'unknown.key': true }, { 'daemon.maxWorking': 2 }, { 'agora.enabled': 'off' }, { 'agora.pollSeconds': 10 }, { 'worktrees.taskBranch': 'bad' }, { 'gate.command': '' }, { 'profiles.codex.explorer.effort': 'invalid' }, { 'profiles.codex.reviewer.effort': 'max' }]) {
       expect(() => save(changes)).toThrow();
     }
     expect(fs.existsSync(file())).toBe(false);
     expect(save({ 'profiles.codex.explorer.model': 'gpt-model', 'profiles.claude.reviewer.effort': 'high' }).values['profiles.codex.explorer.model']).toBe('gpt-model');
+  });
+  it('saves agora settings at home scope only, as words the runtime reads', () => {
+    expect(() => save({ 'agora.enabled': 'off' })).toThrow('agora settings are home-only');
+    const saveHome = (changes: Record<string, unknown>) => updateSettings(manager, { scope: 'home', revision: snapshot('home').revision, changes });
+    expect(saveHome({ 'agora.enabled': 'off', 'agora.pollSeconds': 10 }).entries['agora.enabled']).toEqual({ value: 'off', source: join(home, 'config.json') });
+    expect(loadConfig(null, home).agora).toEqual({ enabled: 'off', pollSeconds: 10, lead: false });
+    expect(() => saveHome({ 'agora.enabled': 'true' })).toThrow();
   });
   it('resolves worktrees through manager.projectDir', () => {
     const resolve = vi.spyOn(manager, 'projectDir').mockReturnValue(project);

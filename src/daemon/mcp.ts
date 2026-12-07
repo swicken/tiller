@@ -253,9 +253,12 @@ const nodeId = (a: Record<string, unknown>) => either<string>(a, 'nodeId', 'id')
 
 // ---- tools ----
 
-/** humanOnly: refused to agents over /api and not listed to them over MCP. */
-function tool<S extends z.ZodRawShape>(title: string, description: string, shape: S, run: (c: Ctx, a: z.infer<z.ZodObject<S>>) => Promise<Out>, humanOnly = false) {
-  return { title, description, shape, run: run as (c: Ctx, a: never) => Promise<Out>, humanOnly };
+/**
+ * humanOnly: refused to agents over /api and not listed to them over MCP. strict: an unknown argument is refused rather
+ * than dropped, so a misspelt one (spawn's `baseBranch` for `base`) cannot silently fall back to a default.
+ */
+function tool<S extends z.ZodRawShape>(title: string, description: string, shape: S, run: (c: Ctx, a: z.infer<z.ZodObject<S>>) => Promise<Out>, humanOnly = false, strict = false) {
+  return { title, description, schema: strict ? z.object(shape).strict() : z.object(shape), run: run as (c: Ctx, a: never) => Promise<Out>, humanOnly };
 }
 
 const spawned = new Map<string, { args: string; result: unknown; at: number }>();
@@ -281,10 +284,12 @@ isolation "worktree" (agent nodes; a repo with a commit; Claude also needs its o
 \`requestId\`: a retry with the same one returns the original node (replayed: true); reusing it with different arguments is an error.
 \`after\`/\`afterSuccess\` (ids in your scope): the node starts armed, with no process, and launches once each \`after\` node finishes a turn begun after this spawn (or exits) and each \`afterSuccess\` node reports succeeded (gate passed, if configured). A failed report blocks it and you get a message; close it to drop it. With daemon.maxWorking agents working it is queued and launched in creation order. The reply then has state "armed" or "queued" and what it waits on.
 \`fork\` (Claude nodes only) starts from a copy of another node's conversation, then \`prompt\`: a node in your scope or a closed node of your tree (see history); \`cwd\` defaults to its.`,
-    { ...SPAWN_FIELDS, kind: SPAWN_FIELDS.kind.optional(), cwd: SPAWN_FIELDS.cwd.optional(), permissionMode: z.enum(PERMISSION_MODES).optional(), requestId: z.string().optional() },
+    { ...SPAWN_FIELDS, kind: SPAWN_FIELDS.kind.optional(), cwd: SPAWN_FIELDS.cwd.optional(), permissionMode: z.enum(PERMISSION_MODES).optional(), requestId: z.string().optional(),
+      agoraLaunch: z.boolean().optional().describe('Human only: set by `tl agora-launch`, Agora\'s launcher.') },
     async (c, { requestId, cwd, kind, ...rest }) => {
       if (rest.now && c.caller !== HUMAN) throw new Error('refused: only the human may bypass daemon.maxWorking with now');
       if (rest.account !== undefined && c.caller !== HUMAN) throw new Error('refused: only the human may choose a Claude account; a node you spawn runs in yours');
+      if (rest.agoraLaunch !== undefined && c.caller !== HUMAN) throw new Error('refused: agoraLaunch is for tl agora-launch');
       // Defaults: the caller's own harness and directory, so a worker in a worktree gets children (and their worktrees' base) from its branch.
       const me = c.caller === HUMAN ? undefined : c.manager.view(c.caller);
       const req = { ...rest, kind: kind ?? spawnKind(undefined, rest.harness) ?? (me?.kind === 'agent' && me.harness && me.harness !== 'claude' ? 'agent' : 'claude') };
@@ -309,7 +314,7 @@ isolation "worktree" (agent nodes; a repo with a commit; Claude also needs its o
       const result = w ? { nodeId: view.id, worktree: { path: w.path, branch: w.branch, base: w.base } } : { nodeId: view.id, ...held };
       if (requestId) spawned.set(key, { args, result, at: now });
       return { data: result };
-    }),
+    }, false, true),
 
   send: tool(
     'Send message',
@@ -749,7 +754,7 @@ export function mountMcp(manager: NodeManager, confirm: Ctx['confirm'], focus: C
     if (authenticate(req) !== ctx.caller) return void res.writeHead(401).end();
     try {
       if (t.humanOnly && ctx.caller !== HUMAN) throw new Error(`${name} is only for the human`);
-      const args = z.object(t.shape).parse(raw ? JSON.parse(raw) : {});
+      const args = t.schema.parse(raw ? JSON.parse(raw) : {});
       reply(200, await t.run(ctx, args as never));
     } catch (err) {
       reply(400, { error: err instanceof z.ZodError ? err.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') : (err as Error).message });
@@ -767,7 +772,7 @@ export function mountMcp(manager: NodeManager, confirm: Ctx['confirm'], focus: C
     const mcp = new McpServer({ name: 'tiller', version: '0.0.0' });
     for (const [name, t] of Object.entries(tools)) {
       if (t.humanOnly && caller !== HUMAN) continue;
-      mcp.registerTool(name, { title: t.title, description: t.description, inputSchema: t.shape }, async (args: unknown) => {
+      mcp.registerTool(name, { title: t.title, description: t.description, inputSchema: t.schema }, async (args: unknown) => {
         try {
           if (authenticate(req) !== caller) throw new Error('node credentials have expired');
           const out = await t.run(ctx, args as never);

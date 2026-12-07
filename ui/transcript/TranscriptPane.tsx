@@ -5,8 +5,26 @@ import { send } from '../conn';
 import { conversationRequested, conversationsRequested, getState, selectNode, toggleShowTools, transcriptRequested, useStore, viewArchived } from '../store';
 import { ConversationList, ConversationView, conversationTitle, type Choice } from './Conversations';
 import { ClampedText, Tools, When } from './parts';
+import { parseAgoraFrame, type BusMessage } from './agoraFrame';
 
-function Entry({ e, assistantName, showTools }: { e: TranscriptEntry; assistantName: string; showTools: boolean }) {
+/** A message the Agora bus handed the agent: sender, UTC time, record ref and text, apart from the user's own turns. */
+function BusEntry({ m }: { m: BusMessage }) {
+  return (
+    <article className="entry bus" aria-label={`Agora message from ${m.sender}`}>
+      <header>
+        <span className="who">Agora · {m.sender}</span>
+        {m.ref && <span className="ref" title="Agora record">{m.ref}</span>}
+        <time>{m.at} UTC</time>
+      </header>
+      <ClampedText text={m.text} />
+    </article>
+  );
+}
+
+/** `agora`: whether Agora is available; only then is a user turn holding an Agora frame shown as bus messages. */
+function Entry({ e, assistantName, showTools, agora }: { e: TranscriptEntry; assistantName: string; showTools: boolean; agora: boolean }) {
+  const bus = agora && e.role === 'user' ? parseAgoraFrame(e.text) : null;
+  if (bus) return <>{bus.map((m, i) => <BusEntry key={i} m={m} />)}</>;
   return (
     <article className={`entry ${e.role}`}>
       <header>
@@ -21,9 +39,10 @@ function Entry({ e, assistantName, showTools }: { e: TranscriptEntry; assistantN
 
 /**
  * A conversation as a timeline; a session picker (current first) when there is more than one session. `sessionId` undefined is the current one.
- * Without `showTools`, tool chips are hidden and entries that only called tools are left out.
+ * Without `showTools`, tool chips are hidden and entries that only called tools are left out. Agora frames show as bus
+ * messages only with `agora` (Agora is available).
  */
-export function TranscriptView({ data, sessionId, onSession, harness = 'claude', showTools = false }: { data: Transcript; sessionId?: string; onSession: (id: string | undefined) => void; harness?: Harness; showTools?: boolean }) {
+export function TranscriptView({ data, sessionId, onSession, harness = 'claude', showTools = false, agora = false }: { data: Transcript; sessionId?: string; onSession: (id: string | undefined) => void; harness?: Harness; showTools?: boolean; agora?: boolean }) {
   const selectedHarness = data.sessions.find((s) => sessionId ? s.sessionId === sessionId : s.current)?.harness ?? harness;
   const assistantName = HARNESS_LABELS[selectedHarness];
   const entries = showTools ? data.entries : data.entries.filter((e) => e.text);
@@ -37,7 +56,7 @@ export function TranscriptView({ data, sessionId, onSession, harness = 'claude',
         </label>
       )}
       {data.truncated && <p className="hint">Older messages are not shown.</p>}
-      {entries.map((e, i) => <Entry key={i} e={e} assistantName={assistantName} showTools={showTools} />)}
+      {entries.map((e, i) => <Entry key={i} e={e} assistantName={assistantName} showTools={showTools} agora={agora} />)}
       {!entries.length && <p className="hint">No messages in this session.</p>}
     </>
   );
@@ -86,6 +105,7 @@ export function FullTranscript({ id, currentSessionId, refresh, harness }: { id:
   });
   const connected = useStore((s) => s.connected);
   const showTools = useStore((s) => s.showTools);
+  const agora = useStore((s) => s.agora?.available === true);
 
   useEffect(() => {
     if (!connected) return;
@@ -101,7 +121,7 @@ export function FullTranscript({ id, currentSessionId, refresh, harness }: { id:
         <div className="entries">
           {t?.error ? <p className="hint">{t.error}</p>
             : !t?.data ? <p className="hint">Loading transcript…</p>
-            : <TranscriptView data={t.data} sessionId={sessionId} onSession={setSessionId} harness={harness} showTools={showTools} />}
+            : <TranscriptView data={t.data} sessionId={sessionId} onSession={setSessionId} harness={harness} showTools={showTools} agora={agora} />}
         </div>
       </div>
     </>

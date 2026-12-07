@@ -7,6 +7,7 @@ import { Icon } from '../controls/icons';
 import { RenameInput } from '../controls/RenameInput';
 import { selectNode, toggleCollapsed, useStore } from '../store';
 import { isAgentKind, needsYou } from '../../src/shared/protocol';
+import { ItemChip, tail } from '../agora/ItemChip';
 import { accountMismatch, kindTag, KIND_LABEL, statusKind, type Row } from './tree';
 
 export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
@@ -24,6 +25,10 @@ export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
   const kind = statusKind(node);
   const state = kind === 'needs' ? s.state : KIND_LABEL[kind];
   const outcome = node.outcome && outcomeLabel(node.outcome);
+  // Agora signals show only while the bus is available and this session is on it; the row's own state already says working or idle.
+  const member = useStore((st) => (st.agora?.available ? st.agora.member : undefined));
+  const busUp = member !== undefined;
+  const bus = busUp && node.agora?.onBus ? node.agora : undefined;
 
   return (
     <div className={`row${selected ? ' sel' : ''}`} role="treeitem" aria-selected={selected} aria-level={depth + 1} aria-expanded={hasChildren ? !collapsed : undefined}
@@ -50,11 +55,20 @@ export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
           <span className={`row-state ${kind}`}>{node.kind === 'terminal' ? `terminal · ${state}` : state}</span>
           {s.activity && <span className={`row-activity${blocked ? ' warn' : ''}`} title={s.activity}>{s.activity}</span>}
         </div>
-        {(node.gate || node.outcome || node.repoAccount !== undefined || node.worktree?.missing || s.git?.conflicts || hasChanges(node) || collapsed || (s.stalled && !s.exited)) && <div className="row-signals">
+        {(bus || node.gate || node.outcome || node.repoAccount !== undefined || node.worktree?.missing || s.git?.conflicts || hasChanges(node) || collapsed || (s.stalled && !s.exited)) && <div className="row-signals">
           {node.outcome && <span role="note" className={`count${node.outcome.outcome === 'failed' ? ' bad' : ''}`}
             aria-label={`Reported task outcome: ${outcome}`}
             title={`Reported task outcome: ${outcome}${node.outcome.summary ?? node.outcome.note ? ` · ${node.outcome.summary ?? node.outcome.note}` : ''}`}>
             {node.outcome.outcome === 'failed' ? outcome : `outcome ${outcome}`}</span>}
+          {bus && <>
+            {bus.lead && <span role="note" className="count agora-lead" aria-label="Agora lead" title={`${member}/lead: this node is your Agora lead`}>♛ lead</span>}
+            <span role="note" className="count agora" aria-label={`Agora alias ${bus.alias}`} title={`Agora alias: ${bus.alias}`}>{tail(bus.alias)}</span>
+            {bus.item && <ItemChip nodeId={node.id} item={bus.item} />}
+            {!!bus.needs && <span role="note" className="count warn" aria-label={`${bus.needs} open need${bus.needs === 1 ? '' : 's'} on ${bus.item ?? 'its item'}`}
+              title={`Open needs on ${bus.item ?? 'its item'}: ${bus.needs}`}>{bus.needs} need{bus.needs === 1 ? '' : 's'}</span>}
+            {bus.queued > 0 && <i role="img" className="agora-queued" aria-label={`${bus.queued} bus message${bus.queued === 1 ? '' : 's'} queued`}
+              title={`Bus messages waiting: ${bus.queued}`} />}
+          </>}
           {node.repoAccount !== undefined && <span className="count warn" title={accountMismatch(node)}>account changed</span>}
           {node.worktree?.missing && <span className="count warn" title="The worktree directory is gone; resume is refused">worktree missing</span>}
           {s.git?.conflicts && <span className="count warn" title={`Merging ${s.git.base} into ${s.git.branch} would conflict in:\n${s.git.conflicts.join('\n')}`}>

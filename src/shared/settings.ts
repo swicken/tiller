@@ -45,6 +45,19 @@ export const CLAUDE_ACCOUNT_NAME_RULE = 'a name is 1-32 letters, digits, _ or -,
 export const CLAUDE_MODEL_ALIASES = ['default', 'best', 'opus', 'sonnet', 'haiku', 'fable', 'mythos', 'opusplan', 'inherit'];
 /** claude.providers[].name: an account-style name that is no Claude model alias and does not start with claude- (any case), checked by the daemon and the form alike. */
 export const isReservedProviderName = (name: string): boolean => CLAUDE_MODEL_ALIASES.includes(name.toLowerCase()) || /^claude-/i.test(name);
+/**
+ * The context window a provider model gets unless claude.providers sets one for its default model. Servers such as oMLX
+ * report their models' full window (1M tokens), so Claude Code would compact only near it, but the server's memory guard
+ * refuses requests far earlier: oMLX's balanced tier on a 64 GB Mac with a 21 GB model allows about 39 GB, at roughly
+ * 2.1 GB of KV cache per 25k tokens.
+ */
+export const PROVIDER_DEFAULT_WINDOW = 200_000;
+/**
+ * The window a node on a provider gets: the configured contextWindow when `id` is the provider's default model, else the
+ * smaller of the server's reported window and PROVIDER_DEFAULT_WINDOW.
+ */
+export const providerWindow = (p: { model?: string; contextWindow?: number }, id: string, reported?: number): number =>
+  (id === p.model ? p.contextWindow : undefined) ?? Math.min(reported ?? PROVIDER_DEFAULT_WINDOW, PROVIDER_DEFAULT_WINDOW);
 export const CLAUDE_PROVIDER_NAME_RULE = `must not be a Claude model alias (${CLAUDE_MODEL_ALIASES.join(', ')}) or start with claude-`;
 /** GET /api/settings?claudeConfigDir=PATH: what is there (~/ expanded), and why it can never be a configDir (error). */
 export interface ClaudeConfigDirCheck { exists: boolean; directory: boolean; error?: string }
@@ -89,4 +102,5 @@ export const SETTINGS_FIELDS: SettingsField[] = [
   ...['needsYou', 'done', 'errored', 'exited', 'approval'].map(k => field(`notifications.kinds.${k}`, 'select', { options: ['banner', 'sound', 'silent'] })),
   field('notifications.treeDoneSummary', 'boolean'), field('notifications.quietHours', 'text'),
   ...['maxDepth', 'maxChildren', 'stallMinutes', 'maxMessagesPer10Min'].map(k => field(`limits.${k}`, 'number', { min: 0, integer: k !== 'stallMinutes' })),
+  field('agora.enabled', 'select', { options: ['auto', 'on', 'off'] }), field('agora.pollSeconds', 'number', { min: 0 }), field('agora.lead', 'boolean'),
 ];

@@ -15,7 +15,7 @@ export const usageReportsSchema = z.array(z.object({
 }).refine((r) => r.scope !== 'model' || !!r.model)).max(32);
 
 /** Match executable resolution in the daemon's launch PATH, without invoking a shell. */
-function executable(tool: UsageTool, path: string): string | undefined {
+export function executable(tool: string, path: string): string | undefined {
   for (const dir of path.split(delimiter).filter(Boolean)) {
     try { const file = join(dir, tool); accessSync(file, constants.X_OK); if (statSync(file).isFile()) return file; } catch { /* try the next PATH entry */ }
   }

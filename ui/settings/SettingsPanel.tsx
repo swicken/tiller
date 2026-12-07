@@ -7,7 +7,8 @@ import { HARNESSES, HARNESS_LABELS, PROFILES } from '../../src/shared/protocol';
 import { Modal } from '../controls/Modal';
 import { Select } from '../controls/Select';
 import { ThemeChoice } from './ThemeChoice';
-import { CLAUDE_ACCOUNT_NAME, CLAUDE_ACCOUNT_NAME_RULE, CLAUDE_MODEL_ALIASES, isReservedProviderName, type ClaudeConfigDirCheck } from '../../src/shared/settings';
+import { AgoraLauncherChoice } from '../agora/Launcher';
+import { CLAUDE_ACCOUNT_NAME, CLAUDE_ACCOUNT_NAME_RULE, CLAUDE_MODEL_ALIASES, PROVIDER_DEFAULT_WINDOW, isReservedProviderName, providerWindow, type ClaudeConfigDirCheck } from '../../src/shared/settings';
 import './settings.css';
 
 /** A row of the accounts form. was: the configDir of an account already configured (its name is then read-only). */
@@ -257,8 +258,8 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
     if (snapshot.claudeProvidersError) return <p className="settings-account-note" role="alert">{snapshot.claudeProvidersError}. Fix it in {snapshot.path}.</p>;
     if (!providerRows) return <>
       {configured.length ? <ul className="settings-providers">{configured.map((p) => {
-        const d = p.discovered, window = p.contextWindow ?? d?.models?.find((m) => m.id === p.model)?.contextWindow;
-        return <li key={p.name}><strong>{p.name}</strong> <code className="mono">{p.baseUrl}</code>{' · '}{p.model ? `default ${p.model}` : 'no default model'}{window ? ` · ${window.toLocaleString()} tokens` : ''}
+        const d = p.discovered, server = d?.models?.find((m) => m.id === p.model)?.contextWindow, window = p.model ? providerWindow(p, p.model, server) : undefined;
+        return <li key={p.name}><strong>{p.name}</strong> <code className="mono">{p.baseUrl}</code>{' · '}{p.model ? `default ${p.model}` : 'no default model'}{window ? ` · ${window.toLocaleString()} tokens${server !== undefined && server !== window ? ` (server ${server.toLocaleString()})` : ''}` : ''}
           <small>{!d ? 'Models not checked yet.' : d.error ? `Could not list models: ${d.error}` : `Serves ${d.models?.map((m) => m.id).join(', ') || 'no models'}.`}</small></li>;
       })}</ul> : <p className="settings-account-note">Run Claude nodes on a local model server that speaks the Anthropic Messages API, such as oMLX. A node uses one when its model is the server’s name, or name/model.</p>}
       <div className="settings-detail"><button type="button" className="btn" disabled={busy} onClick={() => setProviderRows(configured.length ? configured.map((p) => ({ key: ++rowKeys, name: p.name, baseUrl: p.baseUrl, model: p.model ?? '', contextWindow: p.contextWindow === undefined ? '' : String(p.contextWindow) })) : [{ key: ++rowKeys, name: '', baseUrl: 'http://127.0.0.1:8000', model: '', contextWindow: '' }])}>{configured.length ? 'Edit local models' : 'Add a local model server'}</button></div>
@@ -279,7 +280,7 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
     const note = (key: string) => errors[key] && <p className="settings-account-note settings-error" id={`provider-${key}-error`}>{errors[key]}</p>;
     const described = (key: string) => (errors[key] ? { 'aria-invalid': true, 'aria-describedby': `provider-${key}-error` } : {});
     return <div className="settings-account-setup">
-      <p className="settings-account-note">Servers without an API key only. The default model is what a node whose model is the server’s name uses; the context window overrides the one the server reports for that default model.</p>
+      <p className="settings-account-note">Servers without an API key only. The default model is what a node whose model is the server’s name uses; the context window applies to that default model; without one, a model gets the window the server reports, at most {PROVIDER_DEFAULT_WINDOW.toLocaleString()} tokens.</p>
       {rows.map((r, i) => {
         const models = configured.find((p) => p.baseUrl === r.baseUrl.trim())?.discovered?.models ?? [];
         return <fieldset className="settings-account-row" key={r.key}>
@@ -293,8 +294,8 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
           <label htmlFor={`provider-${i}-model`}>Default model</label>
           <input id={`provider-${i}-model`} value={r.model} disabled={busy} list={`provider-${i}-models`} onChange={(e) => row(i, { model: e.target.value })} />
           <datalist id={`provider-${i}-models`}>{models.map((m) => <option key={m.id} value={m.id} />)}</datalist>
-          <label htmlFor={`provider-${i}-window`}>Context window (optional)</label>
-          <input id={`provider-${i}-window`} type="number" min={1} step={1} value={r.contextWindow} disabled={busy} {...described(`${i}-window`)} onChange={(e) => row(i, { contextWindow: e.target.value })} />
+          <label htmlFor={`provider-${i}-window`}>Context window for the default model (optional)</label>
+          <input id={`provider-${i}-window`} type="number" min={1} step={1} placeholder={String(PROVIDER_DEFAULT_WINDOW)} value={r.contextWindow} disabled={busy} {...described(`${i}-window`)} onChange={(e) => row(i, { contextWindow: e.target.value })} />
           {note(`${i}-window`)}
           <button type="button" className="settings-reset" disabled={busy} aria-label={`Remove ${r.name.trim() || `server ${i + 1}`}`} onClick={() => setProviderRows((rs) => rs?.filter((_, j) => j !== i))}>Remove</button>
         </fieldset>;
@@ -420,6 +421,7 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
       <button className="settings-close" disabled={busy} onClick={() => leave('close')}>Close</button>
       <p className="settings-inheritance-copy">{scope === 'project' ? 'Repository settings override shared defaults. Unset values inherit from all repositories or built-in defaults.' : 'Shared defaults for all repositories. Individual repositories can override these settings.'}{!nodeId && ' Select a node to edit repository settings.'}</p>
       <ThemeChoice />
+      <AgoraLauncherChoice />
     </header>
     <div className="settings-content" ref={content} aria-busy={busy}>
       {discard && <div className="settings-notice" role="alert"><p>Discard unsaved changes?</p><button className="btn" onClick={() => setDiscard(null)}>Keep editing</button>{' '}<button className="btn danger" onClick={() => { const target = discard; setDiscard(null); setDrafts({}); if (target === 'close') onClose(); else setScope(target); }}>Discard changes</button></div>}

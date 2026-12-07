@@ -35,7 +35,10 @@ export function projectMcpServerNames(dirs: string[]): string[] {
 /**
  * Writes settings.json and mcp.json (0600, it carries the token) into the node's directory. A worktree node gets
  * worktree.baseRef "head" so Claude never resets the worktree it adopts to the default branch. disabledMcpServers go in as
- * disabledMcpjsonServers. A node on a local provider (localModel) plans without auto mode and has no LSP tool (see providerEnv).
+ * disabledMcpjsonServers. The session directory is a working directory through permissions.additionalDirectories, not
+ * `--add-dir`: Claude loads commands and skills from an `--add-dir` folder (and asks to trust it first), and every agent in
+ * the tree can write the session directory. A node on a local provider (localModel) plans without auto mode and has no
+ * LSP tool (see providerEnv).
  */
 export function writeNodeFiles(nodeDir: string, o: { nodeId: string; endpoint: string; token: string; worktree?: boolean; sessionDir?: string; disabledMcpServers?: string[]; localModel?: boolean }): void {
   const hook = [{ hooks: [{ type: 'command', command: `sh '${HOOK_SCRIPT}'` }] }];
@@ -44,7 +47,11 @@ export function writeNodeFiles(nodeDir: string, o: { nodeId: string; endpoint: s
     // `//` marks an absolute path in a permission rule; Edit rules cover Write too.
     // LSP: its schema joins the tools mid-session when a language server connects, which re-prefills the whole prompt on a
     // prefix-caching local server. A deny rule adds to a preset's restrictions instead of replacing them.
-    permissions: { allow: ['mcp__tiller', ...(o.sessionDir ? [`Edit(/${o.sessionDir}/**)`] : [])], ...(o.localModel ? { deny: ['LSP'] } : {}) },
+    permissions: {
+      allow: ['mcp__tiller', ...(o.sessionDir ? [`Edit(/${o.sessionDir}/**)`] : [])],
+      ...(o.sessionDir ? { additionalDirectories: [o.sessionDir] } : {}),
+      ...(o.localModel ? { deny: ['LSP'] } : {}),
+    },
     // A local model's prefill can outlast the plan-mode classifier's deadline, so plan mode asks instead.
     ...(o.localModel ? { useAutoModeDuringPlan: false } : {}),
     ...(o.worktree ? { worktree: { baseRef: 'head' } } : {}),
@@ -242,7 +249,6 @@ export function launchArgs(i: LaunchInput): string[] {
   if (i.permissionMode) args.push('--permission-mode', i.permissionMode);
   if (i.worktree && !i.resume) args.push('--worktree', i.nodeId); // adopts <repo>/.claude/worktrees/<id>; --resume re-enters it by itself
   for (const dir of modDirs()) if (existsSync(dir)) args.push('--plugin-dir', dir);
-  if (i.sessionDir) args.push('--add-dir', i.sessionDir);
   if (i.preset) args.push(...presetAgentArgs(i.preset));
   args.push('--settings', join(i.nodeDir, 'settings.json'), '--mcp-config', join(i.nodeDir, 'mcp.json'));
   if (i.inheritMcpServers === false) args.push('--strict-mcp-config');

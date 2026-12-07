@@ -729,7 +729,7 @@ it('edits local model servers at home scope, checks rows before saving, and sugg
   expect(text(tree)).not.toContain('Local models'); // project scope: home-only
   fetchMock.mockImplementationOnce(async () => ({ ok: true, json: async () => ({ ...snapshot, scope: 'home', claudeModels, claudeProviders: [omlx] }) }));
   changeScope('home'); await settle(); click('Claude');
-  expect(text(tree)).toContain('default Qwen4 · 1,048,576 tokens');
+  expect(text(tree)).toContain('default Qwen4 · 200,000 tokens (server 1,048,576)'); // the provider default, at most 200k
   expect(text(tree)).toContain('Serves Qwen4, Other.');
   const options = elements(elements(tree).find((e) => e.props.id === 'settings-claude-models')!).filter((e) => e.type === 'option').map((e) => e.props.value);
   expect(options).toEqual(['opus', 'omlx', 'omlx/Qwen4', 'omlx/Other']);

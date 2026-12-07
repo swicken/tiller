@@ -3,8 +3,11 @@ import { EventEmitter } from 'node:events';
 import { stripVTControlCharacters } from 'node:util';
 import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type Profile, harnessFor, isAgentKind, NEEDS_YOU_STATES, type Harness, type ArchivedNode, type Diff, type DigestItem, type Drain, type Transcript, type GitState, type ModEvent, type NodeKind, type NodeRecord, type NodeStatus, type NodeView, type Outcome, type Suggestion, type Effort, type Isolation, type Role, type Usage, type Worktree } from '../shared/protocol.js';
+import { AgoraMonitor, ITEM_ERROR, UNAVAILABLE, validItem, type AgoraNodeRef, type Exec } from './agora.js';
+import { launchDir, socketDir, tillerCommand } from './agora-launcher.js';
 import { claudeProvidersError, isProviderName, loadConfig, type Config } from './config.js';
 import { UsageRegistry } from './usage.js';
 import { effortSupport, launchEffort, providerEffortSupport, type ClaudeModels, type ProviderModels } from './claude-models.js';
@@ -17,6 +20,7 @@ import { pruneIds } from '../shared/prune.js';
 import { dayKey } from '../shared/spend.js';
 import { treeOrder } from '../shared/tree.js';
 import { isSupportedEffort } from '../shared/harness-policy.js';
+import { providerWindow } from '../shared/settings.js';
 import { arm, scheduleSoon, working } from './scheduling.js';
 import { CompletionGate, gateFor } from './completion-gate.js';
 import type { CompletionWatches } from './completion-watches.js';
@@ -114,7 +118,23 @@ export interface SpawnRequest {
   followup?: ArchivedNode;
   /** A Claude account name (home config claude.accounts); the human's root spawns only. Absent: a child's parent's, else by project. */
   account?: string;
+  /** An Agora work item key (validated by SPAWN_FIELDS) for a Claude agent node; see claimFirst. */
+  item?: string;
+  /** Started by `tl agora-launch` (human only): recorded as NodeRecord.agoraLaunched, so the node never takes the Agora lead. */
+  agoraLaunch?: boolean;
 }
+
+/** Tiller's fixed line when the bus panel routes an item to a node; the person's note, if any, goes before it. */
+const routeLine = (item: string) => `Bus item ${item}. Run \`agora card ${item}\` for what's asked.`;
+
+/**
+ * Whether a node may take the Agora lead: a root Claude agent whose role is orchestrator (explicitly, from a preset, or
+ * by default as a root), and not one Agora's launcher started (`tl agora-launch`).
+ */
+const leadCandidate = (n: NodeRecord) => !n.parentId && !n.agoraLaunched && isAgentKind(n.kind) && harnessFor(n) === 'claude' && (n.role ?? 'orchestrator') === 'orchestrator';
+
+/** The brief's first line for a Claude node spawned with an Agora item: the node's own claim, in case Tiller's cannot run (see docs/agora.md). */
+export const claimFirst = (item: string) => `Claim ${item} on the bus first: agora claim ${item}\n\n`;
 
 export interface ManagerOptions {
   /** Defaults to TL_HOME, then ~/.tiller. */
@@ -129,6 +149,10 @@ export interface ManagerOptions {
   claudeModels?: ClaudeModels;
   /** The local providers' discovered models (claude.providers); without it, a provider's window and efforts are unknown. */
   providerModels?: ProviderModels;
+  /** Runs agora; tests inject it. Defaults to the real CLI. */
+  agoraExec?: Exec;
+  /** Agora's daemon directory, holding launch.json (and, for tests, standing in for its socket folder too). Defaults to Agora's own. */
+  agoraLaunchDir?: string;
 }
 
 export interface NotifyEvent { id: string; kind: 'done' | 'needsYou' | 'errored' | 'exited'; title: string; body?: string }
@@ -184,6 +208,8 @@ export interface NodeRuntime {
  *   'notify'  (n: NotifyEvent)
  *   'usage'   (u: Usage)                  a node reported account-level rate limits
  *   'sessionOrder' (ids: string[])       the human rearranged the session tabs
+ *   'agora'   (s: AgoraState)            Agora became available or not, or its member, connection, launcher or lead changed
+ *   'agoraNow' (now: AgoraNow)           the bus digest changed (read only while a UI client is connected)
  */
 export class NodeManager extends EventEmitter {
   readonly home: string;
@@ -193,6 +219,8 @@ export class NodeManager extends EventEmitter {
   /** The newest Claude report per Tiller account ('' for nodes without one), so an agent sees its own account's. */
   readonly usageByAccount = new Map<string, Usage>();
   readonly usageRegistry: UsageRegistry;
+  /** Agora, the team bus: its state and each node's session on it. index.ts starts it; the server tells it about viewers. */
+  readonly agora: AgoraMonitor;
   /** Base URL of the daemon, set by the server once it knows its port. */
   endpoint = '';
   /** Whether any connected UI client has node `id` selected; set by the server. A selected node never turns unread. */
@@ -234,6 +262,26 @@ export class NodeManager extends EventEmitter {
     this.providerModels = opts.providerModels;
     this.shells = new Shells(this, this.shell);
     this.usageRegistry = new UsageRegistry(this.path, () => claudeHomes(this.home).filter((d): d is string => !!d));
+    this.agora = new AgoraMonitor({
+      path: this.path,
+      config: () => loadConfig(null, this.home).agora,
+      nodes: () => this.registry.list().filter((n) => n.sessionId).map((n) => this.agoraRef(n)),
+      onState: (state) => this.emit('agora', state),
+      onNode: (id) => this.emitNode(id),
+      exec: opts.agoraExec,
+      onNow: (now) => this.emit('agoraNow', now),
+      leadFile: join(this.home, 'agora-lead.json'),
+      launch: () => {
+        const dir = opts.agoraLaunchDir ?? launchDir();
+        return { dir, old: opts.agoraLaunchDir ?? socketDir(), saved: join(this.home, 'agora-launcher.json') };
+      },
+      launchCommand: tillerCommand(fileURLToPath(new URL('../../bin/tl', import.meta.url)), this.home, this.path),
+      onClaim: (id, outcome) => { if (this.registry.get(id)) this.registry.update(id, { agoraClaim: { outcome, at: Date.now() } }); },
+      onClaimFailed: (id, text) => {
+        const parentId = this.registry.get(id)?.parentId;
+        if (parentId) deliver(this, DAEMON, parentId, text, { fromLabel: `tiller (agora claim for ${id})`, replyTo: null, about: [id] }).catch(logError);
+      },
+    });
     mkdirSync(join(this.home, 'nodes'), { recursive: true, mode: 0o700 });
     chmodSync(this.home, 0o700); // mkdir's mode does not apply to a directory that already existed
     ensurePresets(this.home);
@@ -280,13 +328,13 @@ export class NodeManager extends EventEmitter {
     // A local provider's node shows its model string as given (`omlx`), not the id Claude reports.
     const withModel = (status.model && !rec.provider) || !rec.model ? status : { ...status, model: rec.model };
     const s = withModel.effort || !rec.effort ? withModel : { ...withModel, effort: rec.effort };
-    const { git, outcome, gate } = rt;
+    const { git, outcome, gate } = rt, agora = this.agora.node(id);
     // The kind checks stay outside the cache: a harness change can turn a Claude node into another.
     const claudeRoot = !rec.parentId && isAgentKind(rec.kind) && harnessFor(rec) === 'claude';
     if (claudeRoot && !this.repoAccounts.has(id)) this.repoAccounts.set(id, this.repoAccountOf(rec));
     const repoAccount = claudeRoot ? this.repoAccounts.get(id) : undefined;
     const shown = rt.busy === 'changing harness' ? { ...s, activity: rt.stoppingAfterFailedChange ? 'waiting for old process exit; harness unchanged' : 'changing harness' } : gate?.state === 'running' ? { ...s, activity: `gate: ${gate.command}` } : s;
-    return { ...rec, status: git ? { ...shown, git } : shown, unread: !!rt.unread, ...(outcome ? { outcome } : {}), ...(gate ? { gate: gate.state } : {}), ...(rt.busy === 'changing harness' ? { changingHarness: true } : {}), ...(repoAccount !== undefined ? { repoAccount } : {}), ...(rt.suggestion ? { suggestion: rt.suggestion } : {}), ...(this.shells.ready(id) ? { shellReady: true as const } : {}) };
+    return { ...rec, status: git ? { ...shown, git } : shown, unread: !!rt.unread, ...(outcome ? { outcome } : {}), ...(gate ? { gate: gate.state } : {}), ...(rt.busy === 'changing harness' ? { changingHarness: true } : {}), ...(repoAccount !== undefined ? { repoAccount } : {}), ...(rt.suggestion ? { suggestion: rt.suggestion } : {}), ...(this.shells.ready(id) ? { shellReady: true as const } : {}), ...(agora ? { agora } : {}) };
   }
 
   /**
@@ -413,6 +461,12 @@ export class NodeManager extends EventEmitter {
     if (!req.byHuman && req.parentId && this.runtimes.get(req.parentId)?.busy === 'changing harness') throw new Error('parent is changing harness');
     req = spawnTarget(req, req.parentId ? this.registry.get(req.parentId) : undefined);
     const adapter = isAgentKind(req.kind) ? adapterFor(req) : undefined;
+    // Codex and Pi sessions cannot be matched on the bus yet, so neither could be claimed for.
+    if (req.item && adapter?.id !== 'claude') throw new Error('item is for Claude agent nodes only: Tiller cannot match Codex or Pi sessions on the Agora bus yet');
+    // Kept only while Agora is available. The brief also starts with the node's own claim: Tiller's runs only once the
+    // session is on the bus, and a renewal by the same session is harmless when both run.
+    const agoraItem = req.item && this.agora.state.available ? req.item : undefined;
+    if (agoraItem && req.prompt) req = { ...req, prompt: claimFirst(agoraItem) + req.prompt };
     const from = req.fork ? await this.forkSource(req) : undefined;
     if (from) req = { ...req, cwd: from.cwd };
     // A fork of a node on a local provider stays on it unless the spawn names a model.
@@ -443,7 +497,7 @@ export class NodeManager extends EventEmitter {
       base = await wt.pickBase(req.cwd, head, { requested: req.base, protected: protectedBranches, pattern: config.worktrees.taskBranch, title: req.title });
     }
     const rec = this.registry.create({ // the resolved fields, so restart keeps them
-      parentId, kind: req.kind, ...(req.harness ? { harness: req.harness } : {}), title: req.title, cwd: req.cwd,
+      parentId, kind: req.kind, ...(req.harness ? { harness: req.harness } : {}), ...(agoraItem ? { agoraItem } : {}), ...(req.agoraLaunch ? { agoraLaunched: true } : {}), title: req.title, cwd: req.cwd,
       model, effort, ...(effortSource ? { effortSource } : {}), ...(adapter ? { explicit } : {}), ...(account ? { account } : {}),
       // The source's provider, so launch fails closed (providerOf) when the model still names it but it is gone.
       ...(sourceProvider ? { provider: sourceProvider } : {}), permissionMode, role, profile, preset: req.preset,
@@ -787,11 +841,47 @@ export class NodeManager extends EventEmitter {
   closed(id: string, note?: string, fate: BranchFate = {}): void {
     this.logEvent(id, 'close', note ? { note } : {});
     const rec = this.registry.get(id), rt = this.runtimes.get(id);
+    // Only a close lets the item go: restart and handoff keep the node, and so its claim.
+    if (rec?.agoraItem) this.agora.release(this.agoraRef(rec)).catch(logError);
+    this.agora.releaseLead(id).catch(logError);
     // Every launch sets lastActiveAt; a node that never launched has no conversation (nor a session directory) to keep.
     if (rec && isAgentKind(rec.kind) && rec.lastActiveAt !== undefined) archiveNode(this.sessionDirOf(id), archivedOf(rec, rt?.status, rt?.outcome, this.rootIdOf(id), fate));
     if (rec?.parentId === null) markClosed(this.home, id);
     this.discard(id);
     this.emit('removed', id);
+  }
+
+  private agoraRef(n: NodeRecord): AgoraNodeRef {
+    return { id: n.id, sessionId: n.sessionId, previousSessions: n.previousSessions, live: !!this.runtimes.get(n.id)?.session, ...(n.agoraItem ? { item: n.agoraItem } : {}), ...(n.agoraClaim ? { claim: n.agoraClaim.outcome } : {}), ...(leadCandidate(n) ? { orchestrator: true } : {}) };
+  }
+
+  /**
+   * Hand a bus item to a node (the bus panel's Route): message an existing node (`nodeId`), or spawn a Claude worker for it
+   * under a root (`spawnUnder`), with `item` set so Tiller claims it for the worker. Only while Agora is available.
+   */
+  async routeAgora(req: { item: string; note?: string; nodeId?: string; spawnUnder?: string }): Promise<{ ok: boolean; nodeId?: string; error?: string }> {
+    const { item, nodeId, spawnUnder } = req;
+    if (!this.agora.state.available) return { ok: false, error: UNAVAILABLE };
+    if (!validItem(item)) return { ok: false, error: ITEM_ERROR };
+    if (!nodeId === !spawnUnder) return { ok: false, error: 'give exactly one of nodeId and spawnUnder' };
+    // Only the person's note goes out as their words, with a line Tiller writes. What teammates wrote on the bus never
+    // does: the node reads it from the card, where it is plainly theirs.
+    const note = req.note?.trim(), line = routeLine(item);
+    if (nodeId) {
+      const target = this.registry.get(nodeId);
+      if (!target || !isAgentKind(target.kind)) return { ok: false, error: `no agent node ${nodeId}` };
+      const r = await deliver(this, HUMAN, nodeId, note ? `${note}\n\n${line}` : line);
+      return r.outcome === 'delivered' || r.outcome === 'queued' ? { ok: true, nodeId } : { ok: false, nodeId, error: r.detail ?? r.outcome };
+    }
+    const root = this.registry.get(spawnUnder!);
+    if (!root || root.parentId) return { ok: false, error: `no root node ${spawnUnder}` };
+    try {
+      const view = await this.spawn({
+        kind: 'claude', parentId: root.id, title: item, cwd: root.cwd, item, byHuman: true,
+        prompt: `${note ? `${note}\n\n` : ''}${line}\n\nPost progress to the item as you go, and report what you did.`,
+      });
+      return { ok: true, nodeId: view.id };
+    } catch (e) { return { ok: false, error: (e as Error).message }; }
   }
 
   /** Kill the node's process, if any, and forget it, freeing its maxWorking slot; returns the session it had. */
@@ -1128,6 +1218,7 @@ export class NodeManager extends EventEmitter {
     clearTimeout(this.drainState?.lease);
     if (opts.clearLive) this.registry.setLive([]);
     clearInterval(this.sweepTimer);
+    this.agora.stop();
     const wait = this.terminateTimeoutMs ?? SHUTDOWN_WAIT_MS;
     const work: Promise<unknown>[] = [];
     for (const rt of this.runtimes.values()) {
@@ -1257,8 +1348,7 @@ export class NodeManager extends EventEmitter {
   }
 
   /**
-   * The local provider a Claude node's model names (see resolveProviderModel), with its window: config's contextWindow for
-   * the provider's default model, else the discovered one. Throws rather than let the session reach Anthropic when the model names a provider that is no
+   * The local provider a Claude node's model names (see resolveProviderModel), with its window (providerWindow). Throws rather than let the session reach Anthropic when the model names a provider that is no
    * longer configured (the one recorded at its last launch, or any while claude.providers is invalid).
    */
   private providerOf(rec: Pick<NodeRecord, 'model' | 'provider'>): ProviderLaunch | undefined {
@@ -1273,8 +1363,8 @@ export class NodeManager extends EventEmitter {
     }
     const { provider, id } = found;
     this.providerModels?.list(provider.baseUrl); // refresh in the background when stale
-    const window = (id === provider.model ? provider.contextWindow : undefined) ?? this.providerModels?.get(provider.baseUrl)?.models?.find((m) => m.id === id)?.contextWindow;
-    return { name: provider.name, baseUrl: provider.baseUrl, model: id, ...(window ? { contextWindow: window } : {}) };
+    const window = providerWindow(provider, id, this.providerModels?.get(provider.baseUrl)?.models?.find((m) => m.id === id)?.contextWindow);
+    return { name: provider.name, baseUrl: provider.baseUrl, model: id, contextWindow: window };
   }
 
   launch(id: string, prompt: string | undefined, resume: boolean): void {

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { ArchivedNode, ClaudeAccountView, Conversation, ConversationSummary, InstalledReleaseNotes, Diff, DigestItem, Dnd, Drain, ServerMessage, Transcript, UpdateStatus, Usage, UsageSource } from '../src/shared/protocol';
+import type { AgoraCard, AgoraNow, AgoraState, ArchivedNode, ClaudeAccountView, Conversation, ConversationSummary, InstalledReleaseNotes, Diff, DigestItem, Dnd, Drain, ServerMessage, Transcript, UpdateStatus, Usage, UsageSource } from '../src/shared/protocol';
 import type { ReviewComment } from './diff';
 import { arrange, besideSession, pickInitial, rootOf } from './sidebar/sessions';
 import { insertSorted, type Nodes } from './sidebar/tree';
@@ -60,6 +60,20 @@ export interface State {
   /** A daemon restart waiting for agents to finish their turns. */
   drain?: Drain;
   usageSources?: UsageSource[];
+  /** The Agora team bus as the daemon last reported it; absent from daemons without Agora support. Agora UI renders only when `available`. */
+  agora?: AgoraState;
+  /** The last Agora card asked for; the card stays while a refresh is out (`loading`). */
+  agoraCard: { item: string; card?: AgoraCard; error?: string; loading?: boolean } | null;
+  /** An item chip asked for the selected node's card: the sidebar opens its details and the card scrolls into view, then clears this. */
+  agoraReveal: boolean;
+  /** The person's bus digest, as the daemon last sent it. */
+  agoraNow?: AgoraNow;
+  /** The last route asked for from the bus panel: `busy` until its agoraRouted reply. */
+  agoraRoute: { item: string; busy?: boolean; ok?: boolean; nodeId?: string; error?: string } | null;
+  /** A launcher change waiting for its agoraLauncherSet reply, or the error of the last one. */
+  agoraLauncherReq: { busy?: boolean; error?: string } | null;
+  /** The sidebar shows the Agora bus panel instead of the tree (only while Agora is available). */
+  busOpen: boolean;
   usageScanning?: boolean;
   /** Configured Claude accounts with their login state, as the last claudeAccounts reply gave them; absent until one arrives. */
   claudeAccounts?: ClaudeAccountView[];
@@ -100,6 +114,7 @@ let state: State = {
   nodes: {}, order: [], sessionOrder: [], selected: null, session: null, opened: [], collapsed: [], toasts: [], confirms: [], activity: [], activityOpen: false,
   connected: false, retry: 0, panel: stored, dialog: null, renaming: null, awaitSpawn: false, diffOpen: false, diff: null, comments: [],
   transcriptOpen: false, shellOpen: false, transcript: null, showTools: storedTools, conversations: null, conversation: null, historyOpen: false, history: [], archived: null, removals: 0,
+  agoraCard: null, agoraReveal: false, agoraRoute: null, agoraLauncherReq: null, busOpen: false,
 };
 const subs = new Set<() => void>();
 let toastSeq = 0;
@@ -164,7 +179,14 @@ export const conversationsRequested = (id: string) =>
 /** Note that a conversation was asked for; the caller sends the request. */
 export const conversationRequested = (id: string, peer?: string) =>
   update((s) => ({ conversation: s.conversation?.id === id && s.conversation.with === peer ? s.conversation : { id, with: peer } }));
-export const toggleHistory = () => update((s) => ({ historyOpen: !s.historyOpen }));
+/** Note that `item`'s card was asked for; the caller sends the request. */
+export const agoraCardRequested = (item: string) =>
+  update((s) => ({ agoraCard: s.agoraCard?.item === item ? { ...s.agoraCard, loading: true } : { item, loading: true } }));
+export const agoraRevealed = () => update(() => ({ agoraReveal: false }));
+export const agoraRouteRequested = (item: string) => update(() => ({ agoraRoute: { item, busy: true } }));
+export const agoraLauncherRequested = () => update(() => ({ agoraLauncherReq: { busy: true } }));
+export const toggleHistory = () => update((s) => ({ historyOpen: !s.historyOpen, busOpen: false }));
+export const toggleBus = () => update((s) => ({ busOpen: !s.busOpen, historyOpen: false }));
 export const viewArchived = (archived: ArchivedNode | null) => update(() => ({ archived }));
 export const addComment = (c: ReviewComment) => update((s) => ({ comments: [...s.comments, c] }));
 export const removeComment = (c: ReviewComment) => update((s) => ({ comments: without(s.comments, c) }));
@@ -183,6 +205,8 @@ function choose(s: State, nodes: Nodes, id: string | null): Partial<State> {
 }
 
 export const selectNode = (id: string) => update((s) => (s.nodes[id] ? { archived: null, ...choose(s, s.nodes, id) } : {}));
+/** Select `id` and show its Agora card in the details. */
+export const revealAgoraCard = (id: string) => update((s) => (s.nodes[id] ? { archived: null, agoraReveal: true, ...choose(s, s.nodes, id) } : {}));
 
 /** Put the session tabs in this order (root ids); the daemon's broadcast and a drag both land here, and a drag also sends it. */
 export const arrangeSessions = (ids: string[]) => update((s) => ({ sessionOrder: ids, order: arrange(s.nodes, s.order, ids) }));
@@ -204,7 +228,7 @@ export function applyServer(m: ServerMessage) {
         order = arrange(nodes, order, sessionOrder);
         const base = { ...s, order, opened: s.opened.filter((id) => nodes[id]) };
         const sel = s.selected && nodes[s.selected] ? s.selected : pickInitial(nodes, order, s.selected ? undefined : wantedNode);
-        return { confirms: [], order, sessionOrder, opened: base.opened, update: m.update, usage: m.usage ?? s.usage, usageSources: m.usageSources ?? s.usageSources, dnd: m.dnd, drain: m.drain, ...choose(base, nodes, sel) };
+        return { confirms: [], order, sessionOrder, opened: base.opened, update: m.update, usage: m.usage ?? s.usage, usageSources: m.usageSources ?? s.usageSources, dnd: m.dnd, drain: m.drain, agora: m.agora, ...choose(base, nodes, sel) };
       });
     case 'update':
       if (m.update.failed && m.update.failed !== state.update?.failed) toast(m.update.failed, undefined, 'bad');
@@ -213,6 +237,21 @@ export function applyServer(m: ServerMessage) {
       return update(() => ({ dnd: { on: m.on, until: m.until } }));
     case 'drain':
       return update(() => ({ drain: m.drain }));
+    case 'agora':
+      return update(() => ({ agora: m.state }));
+    case 'agoraCard':
+      return update((s) => (s.agoraCard?.item !== m.item ? {}
+        : { agoraCard: m.card ? { item: m.item, card: m.card } : { item: m.item, error: m.error ?? 'No card in the reply' } }));
+    case 'agoraNow':
+      return update(() => ({ agoraNow: m.now }));
+    case 'agoraRouted':
+      return update((s) => (s.agoraRoute?.item !== m.item ? {}
+        : { agoraRoute: { item: m.item, ok: m.ok, nodeId: m.nodeId, error: m.ok ? undefined : m.error ?? 'Not routed' } }));
+    case 'agoraLauncherSet':
+      return update((s) => ({
+        agoraLauncherReq: m.ok ? null : { error: m.error ?? 'The launcher was not changed' },
+        ...(m.ok && m.launcher && s.agora?.available ? { agora: { ...s.agora, launcher: m.launcher } } : {}),
+      }));
     case 'usageSources':
       return update(() => ({ usageSources: m.sources, usageScanning: false }));
     case 'usage':

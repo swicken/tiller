@@ -428,10 +428,11 @@ each checked in Claude Code 2.1.337:
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_ATTRIBUTION_HEADER=0` (keeps the
   prompt prefix stable for the server's prefix cache), `CLAUDE_CODE_AUTO_MODE_SERVER=0` and
   `API_TIMEOUT_MS=3000000` (loading a model and prefilling a long prompt can take minutes).
-- `CLAUDE_CODE_MAX_CONTEXT_TOKENS`: for the provider's default model, however it is named
-  (`omlx` or `omlx/<default id>`), the provider's `contextWindow`; otherwise, or without one,
-  the window the server reports for the model. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set
-  to the same value when it is between 100k and 1M tokens. With neither known, Claude Code assumes 1M tokens for a model it does not recognize.
+- `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, always: for the provider's default model, however it is
+  named (`omlx` or `omlx/<default id>`), the provider's `contextWindow` when set; otherwise the
+  window the server reports for the model, capped at 200,000 tokens, or 200,000 when it
+  reports none. `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is set to the same value when it is between
+  100k and 1M tokens, so normally both are 200000. See the window note below.
 - In the node's settings, `useAutoModeDuringPlan: false` (a local prefill can outlast the
   plan-mode classifier) and a deny rule for the `LSP` tool, whose schema would otherwise join
   the prompt mid-session and re-prefill it. The rule adds to a preset's tool restrictions.
@@ -442,6 +443,17 @@ each checked in Claude Code 2.1.337:
 effort is passed only when the server lists it among the model's reasoning efforts; one you
 chose is passed anyway, with a warning in the daemon log when the server says the model does
 not take it.
+
+**Context window.** Servers report their models' full window; oMLX reports 1,048,576 tokens.
+Claude Code compacts the conversation only near the window it is given, but a local server
+runs out of memory far earlier: on a 64 GB Mac running a 21 GB model, oMLX's memory guard
+(balanced tier) allows about 39 GB, and its key-value cache needs roughly 2.1 GB per 25,000
+tokens. So a provider model gets at most 200,000 tokens unless you say otherwise. To give the
+default model more (or less), set the provider's `contextWindow`, for example `"contextWindow":
+400000`, or fill in Context window in Settings; it may exceed 200,000. To use a larger window
+for another model, make it the provider's default model, or add a second provider for the same
+server with that model as its default. `tl models` shows the window each model would get, and
+the server's figure when they differ, as in `window: 200000 (server 1048576)`.
 
 **Spend.** Claude Code prices a model it does not recognize as a Claude model, so Tiller
 records a provider node's spend as $0 and does not count it toward the account's 5-hour or
