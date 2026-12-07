@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Role } from '../shared/protocol.js';
 import { codexAdapter, piAdapter } from './harness.js';
-import { claudeLaunch, launchArgs, projectMcpServerNames, promptPath, systemPrompt, terminalBundleFor, terminalLaunch, writeNodeFiles } from './launch.js';
+import { claudeLaunch, launchArgs, providerEnv, resolveProviderModel, projectMcpServerNames, promptPath, systemPrompt, terminalBundleFor, terminalLaunch, writeNodeFiles } from './launch.js';
 
 describe('terminalBundleFor', () => {
   it('maps known TERM_PROGRAM values', () => {
@@ -139,6 +139,72 @@ it('retains enforced reviewer preset guidance for Claude and Pi and uses the por
     expect(prompt).toContain(harness !== 'codex' ? 'spawn a node with preset "reviewer"' : 'spawn a node with profile "reviewer"');
     expect(prompt).not.toContain(harness !== 'codex' ? 'spawn a node with profile "reviewer"' : 'spawn a node with preset "reviewer"');
   }
+});
+
+describe('local providers', () => {
+  const omlx = { name: 'omlx', baseUrl: 'http://127.0.0.1:8000', model: 'Qwen4' };
+  const bare = { name: 'bare', baseUrl: 'http://127.0.0.1:9000' };
+
+  it('resolves <provider> to its default model and <provider>/<id> to that id; anything else is not a provider', () => {
+    expect(resolveProviderModel([omlx], 'omlx')).toEqual({ provider: omlx, id: 'Qwen4' });
+    expect(resolveProviderModel([omlx], 'omlx/Other/with-slash')).toEqual({ provider: omlx, id: 'Other/with-slash' });
+    expect(resolveProviderModel([omlx, bare], 'bare/m')).toEqual({ provider: bare, id: 'm' });
+    for (const m of ['opus', 'claude-opus-4-5', 'other/x', 'omlxx', undefined]) expect(resolveProviderModel([omlx], m)).toBeUndefined();
+    expect(() => resolveProviderModel([bare], 'bare')).toThrow(/no default model/);
+  });
+
+  let dir = '';
+  afterEach(() => { vi.unstubAllEnvs(); if (dir) rmSync(dir, { recursive: true, force: true }); });
+  const input = () => {
+    dir = mkdtempSync(join(tmpdir(), 'tl-prov-'));
+    return { nodeId: 'n', nodeDir: join(dir, 'n'), endpoint: 'http://x', path: '/bin', title: 't', parentId: null, home: dir, cwd: dir, sessionId: 's', model: 'omlx', effort: 'high', claudeConfigDir: '/acct/work' };
+  };
+  const PROVIDER_VARS = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL', 'CLAUDE_CODE_MAX_CONTEXT_TOKENS', 'API_TIMEOUT_MS'];
+
+  it('points Claude at the provider: --model is the resolved id, the account is kept, and every tier is the local model', () => {
+    const i = { ...input(), provider: { name: 'omlx', baseUrl: 'http://127.0.0.1:8000', model: 'Qwen4', contextWindow: 262144 } };
+    const spec = claudeLaunch(i);
+    expect(spec.args.slice(spec.args.indexOf('--model'), spec.args.indexOf('--model') + 2)).toEqual(['--model', 'Qwen4']);
+    expect(spec.args.slice(spec.args.indexOf('--effort'), spec.args.indexOf('--effort') + 2)).toEqual(['--effort', 'high']);
+    expect(spec.env).toMatchObject({
+      CLAUDE_CONFIG_DIR: '/acct/work', ANTHROPIC_BASE_URL: 'http://127.0.0.1:8000', ANTHROPIC_AUTH_TOKEN: 'tiller', ANTHROPIC_API_KEY: '',
+      ANTHROPIC_MODEL: 'Qwen4', ANTHROPIC_DEFAULT_OPUS_MODEL: 'Qwen4', ANTHROPIC_DEFAULT_SONNET_MODEL: 'Qwen4', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'Qwen4',
+      ANTHROPIC_DEFAULT_FABLE_MODEL: 'Qwen4', CLAUDE_CODE_SUBAGENT_MODEL: 'Qwen4', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      CLAUDE_CODE_ATTRIBUTION_HEADER: '0', CLAUDE_CODE_AUTO_MODE_SERVER: '0', API_TIMEOUT_MS: '3000000',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '262144', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '262144',
+    });
+  });
+
+  it('sets the window variables only when the window is known, and the compact window only within 100k-1M', () => {
+    const p = { name: 'omlx', baseUrl: 'http://h', model: 'm' };
+    expect(providerEnv(p)).not.toHaveProperty('CLAUDE_CODE_MAX_CONTEXT_TOKENS');
+    expect(providerEnv(p)).not.toHaveProperty('CLAUDE_CODE_AUTO_COMPACT_WINDOW');
+    expect(providerEnv({ ...p, contextWindow: 1048576 })).toMatchObject({ CLAUDE_CODE_MAX_CONTEXT_TOKENS: '1048576' });
+    expect(providerEnv({ ...p, contextWindow: 1048576 })).not.toHaveProperty('CLAUDE_CODE_AUTO_COMPACT_WINDOW');
+    expect(providerEnv({ ...p, contextWindow: 65536 })).not.toHaveProperty('CLAUDE_CODE_AUTO_COMPACT_WINDOW');
+  });
+
+  it('leaves a normal Claude launch unchanged', () => {
+    const i = input();
+    const spec = claudeLaunch({ ...i, model: 'opus' });
+    expect(spec.args.slice(spec.args.indexOf('--model'), spec.args.indexOf('--model') + 2)).toEqual(['--model', 'opus']);
+    for (const k of PROVIDER_VARS) expect(spec.env).not.toHaveProperty(k);
+    expect(spec.env).not.toHaveProperty('ANTHROPIC_DEFAULT_OPUS_MODEL');
+  });
+
+  it('writes plan-mode and LSP settings only for a local model', () => {
+    const d = mkdtempSync(join(tmpdir(), 'tl-prov-set-'));
+    try {
+      writeNodeFiles(d, { nodeId: 'n', endpoint: 'http://x', token: 't', localModel: true });
+      const local = JSON.parse(readFileSync(join(d, 'settings.json'), 'utf8'));
+      expect(local.useAutoModeDuringPlan).toBe(false);
+      expect(local.permissions).toEqual({ allow: ['mcp__tiller'], deny: ['LSP'] });
+      writeNodeFiles(d, { nodeId: 'n', endpoint: 'http://x', token: 't' });
+      const normal = JSON.parse(readFileSync(join(d, 'settings.json'), 'utf8'));
+      expect(normal).not.toHaveProperty('useAutoModeDuringPlan');
+      expect(normal.permissions).toEqual({ allow: ['mcp__tiller'] });
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  });
 });
 
 describe('project MCP servers in a node\'s settings', () => {

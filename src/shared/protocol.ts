@@ -176,6 +176,11 @@ export interface NodeRecord {
   effortSource?: EffortSource;
   /** Tiller Claude account name (home config claude.accounts), set at spawn and inherited from the parent; never re-resolved. Absent: Claude's default home. */
   account?: string;
+  /**
+   * The claude.providers entry the node's model named at its last launch (model `<provider>` or `<provider>/<id>`). A launch
+   * whose model still names it fails once it is no longer configured, instead of sending the session to Anthropic.
+   */
+  provider?: string;
   permissionMode?: string;
   /** Explicit role override; absent means derive from parentId at each launch. */
   role?: Role;
@@ -363,6 +368,11 @@ export function findClaudeModel(list: ClaudeModelList | undefined, model: string
   const find = (v: string) => models.find((m) => m.value === v) ?? models.find((m) => m.resolvedModel === v);
   return find(want) ?? find(want.replace(/\[[^\]]*\]$/, ''));
 }
+
+/** One model a local provider (home config claude.providers) serves, from its /v1/models/status or /v1/models. */
+export interface ProviderModelInfo { id: string; contextWindow?: number; reasoningEfforts?: string[]; loaded?: boolean }
+/** A provider's discovered models; error when discovery failed. */
+export interface ProviderModelList { models?: ProviderModelInfo[]; error?: string; checkedAt: number }
 
 /** A configured Claude account (home config claude.accounts) with its login state. loggedIn null: not checked or unknown. */
 export interface ClaudeAccountView {

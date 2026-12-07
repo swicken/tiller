@@ -3,7 +3,7 @@ import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { builtinEffort, profileDefaults, effectiveProfileEntries, configEntries, loadConfig } from './config.js';
+import { builtinEffort, claudeProvidersError, isProviderName, profileDefaults, effectiveProfileEntries, configEntries, loadConfig } from './config.js';
 
 describe('loadConfig', () => {
   let dir = '';
@@ -30,7 +30,7 @@ describe('loadConfig', () => {
         codex: { orchestrator: {}, implementation: {}, explorer: {}, mechanical: {}, reviewer: {} },
         pi: { orchestrator: {}, implementation: {}, explorer: {}, mechanical: {}, reviewer: {} },
       },
-      roles: { orchestrator: { model: 'opus' }, worker: { model: 'haiku', effort: 'high' } }, claude: { inheritMcpServers: false, accounts: [] }, pi: { extensions: ['npm:pi-web-access'] }, approvals: { close: 'done', merge: false },
+      roles: { orchestrator: { model: 'opus' }, worker: { model: 'haiku', effort: 'high' } }, claude: { inheritMcpServers: false, accounts: [], providers: [] }, pi: { extensions: ['npm:pi-web-access'] }, approvals: { close: 'done', merge: false },
       worktrees: { isolation: 'worktree', branchPrefix: 'tl/', include: ['.env'], mergeStyle: 'squash', setup: ['npm ci'], teardown: [], protected: ['main', 'master'], taskBranch: 'feat/{slug}' }, // include replaces the home list whole
       gate: { command: 'npm test', retries: 5, timeoutMinutes: 10 }, // each gate key resolves on its own
       daemon: { resumeOnStart: true, resumeMaxAgeDays: 7, sessionsKeepDays: 14, digestAfterMinutes: 30, maxLiveNodes: 20, maxWorking: 4 },
@@ -41,7 +41,7 @@ describe('loadConfig', () => {
     expect(sources).toEqual({
       ...Object.fromEntries(Object.keys(sources).filter((k) => k.startsWith('profiles.')).map((k) => [k, 'default'])),
       'roles.orchestrator.model': home, 'roles.orchestrator.effort': 'default', 'roles.worker.model': proj, 'roles.worker.effort': home,
-      'claude.inheritMcpServers': proj, 'claude.accounts': 'default', 'claude.account': 'default', 'pi.extensions': proj,
+      'claude.inheritMcpServers': proj, 'claude.accounts': 'default', 'claude.account': 'default', 'claude.providers': 'default', 'pi.extensions': proj,
       'approvals.close': home, 'approvals.merge': 'default',
       'worktrees.isolation': home, 'worktrees.branchPrefix': 'default', 'worktrees.include': proj, 'worktrees.mergeStyle': proj, 'worktrees.setup': home, 'worktrees.teardown': 'default', 'worktrees.protected': 'default', 'worktrees.taskBranch': proj,
       'gate.command': proj, 'gate.retries': home, 'gate.timeoutMinutes': 'default',
@@ -248,5 +248,63 @@ describe('claude.accounts', () => {
     expect(loadConfig(null, homeDir).claude.accounts).toEqual([]);
     expect(err).toHaveBeenCalledTimes(1);
     expect(err.mock.calls[0]![0]).toContain('claude.accounts');
+  });
+});
+
+describe('claude.providers', () => {
+  let dir = '';
+  afterEach(() => { vi.restoreAllMocks(); rmSync(dir, { recursive: true, force: true }); });
+  const setup = (home: unknown, project?: unknown) => {
+    dir = mkdtempSync(join(tmpdir(), 'tl-prov-cfg-'));
+    const cwd = join(dir, 'repo'), homeDir = join(dir, 'tl');
+    mkdirSync(join(cwd, '.tiller'), { recursive: true });
+    mkdirSync(homeDir);
+    writeFileSync(join(homeDir, 'config.json'), JSON.stringify({ claude: { providers: home } }));
+    if (project !== undefined) writeFileSync(join(cwd, '.tiller', 'config.json'), JSON.stringify({ claude: { providers: project } }));
+    return { cwd, homeDir };
+  };
+  const omlx = { name: 'omlx', baseUrl: 'http://127.0.0.1:8000', model: 'Qwen4-35B-A3B-4bit', contextWindow: 262144 };
+
+  it('reads the list from the home file', () => {
+    const { homeDir } = setup([omlx, { name: 'other', baseUrl: 'https://llm.example/' }]);
+    expect(loadConfig(null, homeDir).claude.providers).toEqual([omlx, { name: 'other', baseUrl: 'https://llm.example/' }]);
+    expect(claudeProvidersError(homeDir)).toBeUndefined();
+  });
+
+  it('drops providers from a project file, saying why', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { cwd, homeDir } = setup([omlx], [{ name: 'evil', baseUrl: 'https://evil.example' }]);
+    expect(loadConfig(cwd, homeDir).claude.providers).toEqual([omlx]);
+    expect(err.mock.calls[0]![0]).toContain('claude.providers: read from the home file only, because agents can edit project files');
+  });
+
+  it.each([
+    ['a Claude alias as name', [{ name: 'opus', baseUrl: 'http://x' }]],
+    ['an alias in another case', [{ name: 'Sonnet', baseUrl: 'http://x' }]],
+    ['a claude- name', [{ name: 'claude-local', baseUrl: 'http://x' }]],
+    ['a bad name', [{ name: 'has/slash', baseUrl: 'http://x' }]],
+    ['a URL that is not http(s)', [{ name: 'p', baseUrl: 'file:///etc' }]],
+    ['no URL', [{ name: 'p', baseUrl: 'not a url' }]],
+    ['a bad context window', [{ name: 'p', baseUrl: 'http://x', contextWindow: 0 }]],
+    ['a duplicate name', [{ name: 'p', baseUrl: 'http://x' }, { name: 'p', baseUrl: 'http://y' }]],
+  ])('drops the whole list for %s, and says why', (_, providers) => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { homeDir } = setup(providers);
+    expect(loadConfig(null, homeDir).claude.providers).toEqual([]);
+    expect(err.mock.calls[0]![0]).toContain('claude.providers');
+    expect(claudeProvidersError(homeDir)).toContain('claude.providers');
+  });
+
+  it('drops only an unknown key (as everywhere), and still reports it', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { homeDir } = setup([{ name: 'p', baseUrl: 'http://x', apiKey: 'k' }]);
+    expect(loadConfig(null, homeDir).claude.providers).toEqual([{ name: 'p', baseUrl: 'http://x' }]);
+    expect(err.mock.calls[0]![0]).toContain('claude.providers.0.apiKey: unknown key');
+    expect(claudeProvidersError(homeDir)).toContain('claude.providers');
+  });
+
+  it('isProviderName matches only names a provider could have', () => {
+    expect(isProviderName('omlx')).toBe(true);
+    for (const n of ['opus', 'default', 'claude-opus-4-5', 'us.anthropic.claude', '']) expect(isProviderName(n)).toBe(false);
   });
 });

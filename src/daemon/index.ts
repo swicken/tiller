@@ -5,7 +5,7 @@ import { APPROVAL_ID } from '../shared/protocol.js';
 import { treeOrder } from '../shared/tree.js';
 import { loadConfig } from './config.js';
 import { claudeHomes } from './claude-accounts.js';
-import { CLAUDE_MODELS_FILE, ClaudeModels } from './claude-models.js';
+import { CLAUDE_MODELS_FILE, ClaudeModels, PROVIDER_MODELS_FILE, ProviderModels } from './claude-models.js';
 import { daemonPort, homeDir, PORT_FILE, REPO_FILE } from './home.js';
 import { terminalBundleFor } from './launch.js';
 import { createNotifier, findBin, runDetached } from './notifier.js';
@@ -16,7 +16,7 @@ import { logError } from './util.js';
 
 const path = await loginShellPath();
 const home = homeDir();
-const manager = new NodeManager({ path, home, claudeModels: new ClaudeModels(join(home, CLAUDE_MODELS_FILE), path) });
+const manager = new NodeManager({ path, home, claudeModels: new ClaudeModels(join(home, CLAUDE_MODELS_FILE), path), providerModels: new ProviderModels(join(home, PROVIDER_MODELS_FILE)) });
 const server = await startServer(manager, { port: daemonPort(manager.home) }).catch((err: NodeJS.ErrnoException) => {
   if (err.code !== 'EADDRINUSE') throw err;
   // Another daemon has the port, such as when `tl autostart on` loads the agent beside a running one. Exit 0 so
@@ -58,6 +58,8 @@ console.log(`tiller daemon listening on ${manager.endpoint} (run tl url for the 
 
 // Check each Claude account's models in the background; a launch before this finishes omits built-in efforts.
 for (const dir of claudeHomes(manager.home)) void manager.claudeModels!.refresh(dir);
+// The same for each local provider (claude.providers): its models, windows and efforts.
+for (const p of loadConfig(null, manager.home).claude.providers) void manager.providerModels!.refresh(p.baseUrl);
 
 // Clear worktrees a crash left with no work in them and report the rest; then resume the nodes that were live.
 manager.worktrees({ clean: 'startup' }).then((r) => {

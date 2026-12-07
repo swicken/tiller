@@ -5,13 +5,13 @@ import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type Profile, harnessFor, isAgentKind, NEEDS_YOU_STATES, type Harness, type ArchivedNode, type Diff, type DigestItem, type Drain, type Transcript, type GitState, type ModEvent, type NodeKind, type NodeRecord, type NodeStatus, type NodeView, type Outcome, type Suggestion, type Effort, type Isolation, type Role, type Usage, type Worktree } from '../shared/protocol.js';
-import { loadConfig, type Config } from './config.js';
+import { claudeProvidersError, isProviderName, loadConfig, type Config } from './config.js';
 import { UsageRegistry } from './usage.js';
-import { launchEffort, type ClaudeModels } from './claude-models.js';
+import { effortSupport, launchEffort, providerEffortSupport, type ClaudeModels, type ProviderModels } from './claude-models.js';
 import { accountForProject, claudeConfigDir, claudeHomeOf, claudeHomes } from './claude-accounts.js';
 import { homeDir } from './home.js';
 import { ensurePresets, loadPreset, type Preset } from './presets.js';
-import { projectMcpServerNames, terminalLaunch, writeNodeFiles, type LaunchInput } from './launch.js';
+import { projectMcpServerNames, resolveProviderModel, terminalLaunch, writeNodeFiles, type LaunchInput, type ProviderLaunch } from './launch.js';
 import { adapterFor, requireHarnessExecutable } from './harness.js';
 import { pruneIds } from '../shared/prune.js';
 import { dayKey } from '../shared/spend.js';
@@ -127,6 +127,8 @@ export interface ManagerOptions {
   terminateTimeoutMs?: number;
   /** The Claude accounts' discovered models (see claude-models.ts); without it, built-in Claude efforts are never passed. */
   claudeModels?: ClaudeModels;
+  /** The local providers' discovered models (claude.providers); without it, a provider's window and efforts are unknown. */
+  providerModels?: ProviderModels;
 }
 
 export interface NotifyEvent { id: string; kind: 'done' | 'needsYou' | 'errored' | 'exited'; title: string; body?: string }
@@ -200,6 +202,7 @@ export class NodeManager extends EventEmitter {
   /** PATH handed to children. */
   readonly path: string;
   readonly claudeModels?: ClaudeModels;
+  readonly providerModels?: ProviderModels;
   /** The human's shell beside each agent node (the Terminal tab). */
   readonly shells: Shells;
   /** Set by shutdown: the live set is then frozen, so the PTYs' exits do not empty it. */
@@ -228,6 +231,7 @@ export class NodeManager extends EventEmitter {
     this.path = opts.path ?? process.env.PATH ?? '';
     this.terminateTimeoutMs = opts.terminateTimeoutMs;
     this.claudeModels = opts.claudeModels;
+    this.providerModels = opts.providerModels;
     this.shells = new Shells(this, this.shell);
     this.usageRegistry = new UsageRegistry(this.path, () => claudeHomes(this.home).filter((d): d is string => !!d));
     mkdirSync(join(this.home, 'nodes'), { recursive: true, mode: 0o700 });
@@ -952,9 +956,10 @@ export class NodeManager extends EventEmitter {
       this.setStatus(nodeId, reduce(prev, { hook_event_name: 'UserPromptSubmit', prompt_id: ev.payload.turnId }, now));
     } else if (ev.event === 'turn.complete') {
       const model = ev.payload.usage?.model;
-      let base = typeof model === 'string' && model !== prev.model ? { ...prev, model } : prev;
-      // Claude's Stop hook owns its final message; other harnesses report it here.
       const rec = this.registry.get(nodeId);
+      // A local provider's node shows its model string as given (rec.model), not the id it resolved to.
+      let base = typeof model === 'string' && model !== prev.model && !rec?.provider ? { ...prev, model } : prev;
+      // Claude's Stop hook owns its final message; other harnesses report it here.
       if (rec && isAgentKind(rec.kind) && harnessFor(rec) !== 'claude') {
         rt.lastHookAt = now;
         rt.starting = false;
@@ -963,9 +968,13 @@ export class NodeManager extends EventEmitter {
       this.setStatus(nodeId, turnComplete(base, now, ev.payload));
       refreshGit(this, nodeId).catch(logError);
     } else if (ev.event === 'session.measure') {
-      const { context, cost, rateLimits } = ev.payload;
+      const { context, rateLimits: reported } = ev.payload;
       const rec = this.registry.get(nodeId);
-      const tool = rec && isAgentKind(rec.kind) ? harnessFor(rec) : undefined;
+      // A node on a local provider spends nothing and uses no Claude quota: Claude Code prices a model it does not recognize
+      // as its default Claude model, and any rate-limit figures are not the account's.
+      const local = !!rec?.provider;
+      const cost = local ? (ev.payload.cost && { usd: 0 }) : ev.payload.cost, rateLimits = local ? undefined : reported;
+      const tool = rec && isAgentKind(rec.kind) && !local ? harnessFor(rec) : undefined;
       // The account label is the daemon's, from the node's record; never the adapter's.
       const account = tool === 'claude' ? rec?.account : undefined;
       if (tool) {
@@ -986,7 +995,7 @@ export class NodeManager extends EventEmitter {
         this.logEvent(nodeId, 'cost', { usd: cost.usd, ...(context ? { contextPct: context.percent } : {}) });
       }
       this.setStatus(nodeId, { ...prev,
-        ...('model' in ev.payload && typeof ev.payload.model === 'string' ? { model: ev.payload.model } : {}),
+        ...('model' in ev.payload && typeof ev.payload.model === 'string' && !local ? { model: ev.payload.model } : {}),
         contextPct: context?.percent ?? prev.contextPct, contextTokens: context?.tokens ?? prev.contextTokens, contextWindow: context?.window ?? prev.contextWindow, costUsd: cost?.usd ?? prev.costUsd,
       });
     }
@@ -1091,6 +1100,7 @@ export class NodeManager extends EventEmitter {
     }
     this.shutDown = true;
     this.claudeModels?.shutdown();
+    this.providerModels?.shutdown();
     clearTimeout(this.drainState?.lease);
     if (opts.clearLive) this.registry.setLive([]);
     clearInterval(this.sweepTimer);
@@ -1146,7 +1156,9 @@ export class NodeManager extends EventEmitter {
     // Inheriting brings in the user's and plugins' MCP servers, not the project's .mcp.json ones, which would stop the node on an approval prompt.
     const inherit = rec && loadConfig(this.projectDir(rec), this.home).claude.inheritMcpServers;
     const disabledMcpServers = rec && inherit ? projectMcpServerNames([rec.worktree?.path, rec.worktree?.repo, rec.cwd].filter((d): d is string => !!d)) : undefined;
-    writeNodeFiles(dir, { nodeId: id, endpoint: this.endpoint, token, worktree: !!rec?.worktree, sessionDir: this.sessionDirOf(id), disabledMcpServers });
+    let localModel = false;
+    try { localModel = !!rec && isAgentKind(rec.kind) && harnessFor(rec) === 'claude' && !!this.providerOf(rec); } catch { /* launch reports it */ }
+    writeNodeFiles(dir, { nodeId: id, endpoint: this.endpoint, token, worktree: !!rec?.worktree, sessionDir: this.sessionDirOf(id), disabledMcpServers, localModel });
   }
 
   setOutcome(id: string, o: Outcome): void {
@@ -1204,14 +1216,41 @@ export class NodeManager extends EventEmitter {
    * The --effort for a Claude node (see launchEffort), by how its recorded effort was chosen (NodeRecord.effortSource). A
    * record from before that field predates built-in Claude efforts, so its effort counts as chosen.
    */
-  private claudeEffort(rec: NodeRecord, configDir: string | undefined): string | undefined {
+  private claudeEffort(rec: NodeRecord, configDir: string | undefined, provider: ProviderLaunch | undefined): string | undefined {
     if (!rec.effort) return undefined;
     const builtin = rec.effortSource === 'builtin';
-    this.claudeModels?.refreshIfStale(configDir);
-    const { effort, warning } = launchEffort(rec.effort, builtin, this.claudeModels?.get(configDir), rec.model);
+    // Claude Code sends effort for a model it does not recognize too, so a provider's model is gated on what it serves.
+    let support: boolean | undefined;
+    if (provider) support = providerEffortSupport(this.providerModels?.get(provider.baseUrl)?.models?.find((m) => m.id === provider.model), rec.effort);
+    else {
+      this.claudeModels?.refreshIfStale(configDir);
+      support = effortSupport(this.claudeModels?.get(configDir), rec.model, rec.effort);
+    }
+    const { effort, warning } = launchEffort(rec.effort, builtin, support, rec.model);
     if (warning) console.error(`tiller: node ${rec.id}: ${warning}`);
     if (builtin && !effort) console.log(`tiller: node ${rec.id}: not passing built-in effort ${rec.effort}; the discovered model list does not confirm ${rec.model ?? 'the default model'} supports it`);
     return effort;
+  }
+
+  /**
+   * The local provider a Claude node's model names (see resolveProviderModel), with its window: config's contextWindow,
+   * else the discovered one. Throws rather than let the session reach Anthropic when the model names a provider that is no
+   * longer configured (the one recorded at its last launch, or any while claude.providers is invalid).
+   */
+  private providerOf(rec: NodeRecord): ProviderLaunch | undefined {
+    const name = rec.model?.split('/')[0] ?? '';
+    const listError = claudeProvidersError(this.home);
+    const found = resolveProviderModel(loadConfig(null, this.home).claude.providers, rec.model);
+    if (!found) {
+      if (rec.provider === name || (listError && isProviderName(name))) {
+        throw new Error(`model "${rec.model}" names local provider ${name}, which is not configured in claude.providers${listError ? ` (${listError})` : ''}; configure it again, or restart the node with another model`);
+      }
+      return undefined;
+    }
+    const { provider, id } = found;
+    this.providerModels?.list(provider.baseUrl); // refresh in the background when stale
+    const window = provider.contextWindow ?? this.providerModels?.get(provider.baseUrl)?.models?.find((m) => m.id === id)?.contextWindow;
+    return { name: provider.name, baseUrl: provider.baseUrl, model: id, ...(window ? { contextWindow: window } : {}) };
   }
 
   launch(id: string, prompt: string | undefined, resume: boolean): void {
@@ -1230,14 +1269,16 @@ export class NodeManager extends EventEmitter {
     }
     const config = loadConfig(this.projectDir(rec), this.home);
     const claudeConfigDir = adapter?.id === 'claude' ? this.claudeDirOf(rec) : undefined;
-    const effort = adapter?.id === 'claude' ? this.claudeEffort(rec, claudeConfigDir) : rec.effort;
+    const provider = adapter?.id === 'claude' ? this.providerOf(rec) : undefined;
+    if (adapter?.id === 'claude' && rec.provider !== provider?.name) rec = this.registry.update(id, { provider: provider?.name })!;
+    const effort = adapter?.id === 'claude' ? this.claudeEffort(rec, claudeConfigDir, provider) : rec.effort;
     const input: LaunchInput = {
       nodeId: id, nodeDir: this.launchDir(id), endpoint: this.endpoint, path: this.path, harness: adapter?.id,
       title: rec.title, parentId: rec.parentId, home: this.home, cwd: this.projectDir(rec), role: rec.role, profile: rec.profile, sessionId: rec.sessionId ?? '',
       resume, forkSession, transcriptPath: rec.transcriptPath, prompt, model: rec.model, effort, permissionMode: rec.permissionMode, worktree: rec.worktree, sharesWorktreeOf: owner?.id, sessionDir,
       preset: rec.preset ? loadPreset(rec.preset, this.projectDir(rec), this.home) : undefined,
       inheritMcpServers: config.claude.inheritMcpServers, piExtensions: config.pi.extensions,
-      claudeConfigDir,
+      claudeConfigDir, ...(provider ? { provider } : {}),
     };
     const spec = adapter ? adapter.launch(input) : terminalLaunch(input, this.shell);
     const cwd = adapter ? adapter.cwd(rec) : rec.cwd;

@@ -1,5 +1,5 @@
 // Per-project settings: <cwd>/.tiller/config.json, then <home>/config.json, then built-in defaults. Read fresh on every call.
-// The `daemon` group, `claude.accounts` and `claude.account` come from the home file only. A project file may only make `approvals` stricter.
+// The `daemon` group, `claude.accounts`, `claude.account` and `claude.providers` come from the home file only. A project file may only make `approvals` stricter.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -50,6 +50,28 @@ const ClaudeAccounts = z.array(z.object({
   }
   if (accounts.filter((a) => !a.configDir).length > 1) issue('at most one account may omit configDir (Claude\'s default home)');
 });
+/** Names Claude Code accepts as --model aliases (checked in Claude Code 2.1.337); a provider named so would hide one. */
+export const CLAUDE_MODEL_ALIASES = ['default', 'best', 'opus', 'sonnet', 'haiku', 'fable', 'mythos', 'opusplan', 'inherit'];
+/**
+ * Home file only: local model servers that speak the Anthropic Messages API (docs/harnesses.md, Local models). A Claude
+ * node whose model is `<name>` or `<name>/<id>` runs against baseUrl; model is the provider's default id.
+ */
+const ProviderName = AccountName.refine((n) => !CLAUDE_MODEL_ALIASES.includes(n.toLowerCase()) && !/^claude-/i.test(n), `must not be a Claude model alias (${CLAUDE_MODEL_ALIASES.join(', ')}) or start with claude-`);
+/** Whether `name` could be a provider's: what a model string's first part must be to name one. */
+export const isProviderName = (name: string): boolean => ProviderName.safeParse(name).success;
+const ClaudeProviders = z.array(z.object({
+  name: ProviderName,
+  baseUrl: z.string().refine((u) => { try { return ['http:', 'https:'].includes(new URL(u).protocol); } catch { return false; } }, 'must be an http(s) URL'),
+  model: z.string().min(1).optional(),
+  contextWindow: z.number().int().positive().optional(),
+}).strict()).superRefine((providers, ctx) => {
+  const names = new Set<string>();
+  for (const p of providers) {
+    if (names.has(p.name)) ctx.addIssue({ code: 'custom', message: `duplicate provider name ${p.name}` });
+    names.add(p.name);
+  }
+});
+export type ClaudeProvider = z.infer<typeof ClaudeProviders>[number];
 export const ConfigFile = z.object({
   /** Per-harness task profile defaults; unset preserves the harness's own defaults. */
   profiles: z.object({ claude: ProfileDefaults.optional(), codex: CodexProfileDefaults.optional(), pi: ProfileDefaults.optional() }).strict().optional(),
@@ -59,8 +81,9 @@ export const ConfigFile = z.object({
    * inheritMcpServers: a Claude node also loads the user's and plugins' MCP servers; the project's .mcp.json servers stay off. False gives it only tiller's.
    * accounts (home file only): see ClaudeAccounts and docs/harnesses.md. account (home file only): the default account, by
    * name, for a root node whose project no account lists; unset means none (Claude's default home, no account).
+   * providers (home file only): see ClaudeProviders.
    */
-  claude: z.object({ inheritMcpServers: z.boolean().optional(), accounts: ClaudeAccounts.optional(), account: AccountName.optional() }).strict().optional(),
+  claude: z.object({ inheritMcpServers: z.boolean().optional(), accounts: ClaudeAccounts.optional(), account: AccountName.optional(), providers: ClaudeProviders.optional() }).strict().optional(),
   /**
    * extensions: which of the user's Pi extensions a Pi node loads besides tiller's adapter. "all" is what Pi's settings
    * configure; "none" is no others; a list loads only those package sources, as written in Pi's settings.
@@ -163,7 +186,7 @@ export const DEFAULTS = {
   'profiles.pi.mechanical.model': undefined, 'profiles.pi.mechanical.effort': undefined,
   'profiles.pi.reviewer.model': undefined, 'profiles.pi.reviewer.effort': undefined,
   'roles.orchestrator.model': undefined, 'roles.orchestrator.effort': undefined, 'roles.worker.model': undefined, 'roles.worker.effort': undefined,
-  'claude.inheritMcpServers': true, 'claude.accounts': [], 'claude.account': undefined,
+  'claude.inheritMcpServers': true, 'claude.accounts': [], 'claude.account': undefined, 'claude.providers': [],
   'pi.extensions': 'all',
   'approvals.close': 'never', 'approvals.merge': false,
   'worktrees.isolation': 'none', 'worktrees.branchPrefix': 'tl/', 'worktrees.include': undefined, 'worktrees.mergeStyle': 'merge', 'worktrees.setup': [], 'worktrees.teardown': [],
@@ -204,8 +227,13 @@ function readLayer(path: string, isHome: boolean): ConfigFile | undefined {
   try { data = JSON.parse(raw); } catch (err) { warn(path, (err as Error).message); return undefined; }
   const bad: string[] = [];
   if (!isHome && data?.daemon !== undefined) { delete data.daemon; bad.push('daemon: read from the home file only'); }
-  for (const key of ['accounts', 'account'] as const) {
-    if (!isHome && data?.claude?.[key] !== undefined) { delete data.claude[key]; bad.push(`claude.${key}: read from the home file only`); }
+  for (const key of ['accounts', 'account', 'providers'] as const) {
+    if (!isHome && data?.claude?.[key] !== undefined) {
+      delete data.claude[key];
+      // A project provider could send the repository's code to any server, and agents can edit project files.
+      bad.push(key === 'providers' ? 'claude.providers: read from the home file only, because agents can edit project files and a provider receives the code it is shown; set it in the home config.json'
+        : `claude.${key}: read from the home file only`);
+    }
   }
   const r = ConfigFile.safeParse(data);
   if (!r.success) {
@@ -295,8 +323,16 @@ function accountListError(path: string, accounts: unknown): string | undefined {
   return r.success ? undefined : `claude.accounts in ${path} is invalid: ${r.error.issues.map((i) => `${['claude', 'accounts', ...i.path].join('.')}: ${i.message}`).join('; ')}`;
 }
 
+/** Why the home file's claude.providers is invalid, or undefined. loadConfig drops an invalid list; a launch fails closed on this. */
+export function claudeProvidersError(home = homeDir()): string | undefined {
+  const path = join(home, 'config.json'), providers = homeClaude(path)?.providers;
+  if (providers === undefined) return undefined;
+  const r = ClaudeProviders.safeParse(providers);
+  return r.success ? undefined : `claude.providers in ${path} is invalid: ${r.error.issues.map((i) => `${['claude', 'providers', ...i.path].join('.')}: ${i.message}`).join('; ')}`;
+}
+
 /** The home file's claude group; none when absent or not JSON (readLayer warns about that). */
-function homeClaude(path: string): { accounts?: unknown; account?: unknown } | undefined {
+function homeClaude(path: string): { accounts?: unknown; account?: unknown; providers?: unknown } | undefined {
   try { return JSON.parse(readFileSync(path, 'utf8'))?.claude; } catch { return undefined; }
 }
 

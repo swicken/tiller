@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { launchArgs } from './launch.js';
 import { findArchived } from './archive.js';
 import { cutOffText, NodeManager } from './manager.js';
-import { ClaudeModels } from './claude-models.js';
+import { ClaudeModels, ProviderModels } from './claude-models.js';
 import { ack, claim, deliver, inbox } from './messaging.js';
 import { PtySession } from './pty.js';
 import type { NodeStatus, NodeView } from '../shared/protocol.js';
@@ -396,6 +396,61 @@ describe('NodeManager harness delegation and lifecycle', () => {
     expect(await resume()).toEqual({ ok: true });
     expect(effortArg()).toBe('max');
     expect(warn.mock.calls.flat().join('\n')).toContain('does not support effort max');
+  });
+
+  describe('a node on a local provider', () => {
+    const baseUrl = 'http://127.0.0.1:9';
+    const setProviders = (providers: unknown) => writeFileSync(join(home, 'config.json'), JSON.stringify({ claude: { providers } }));
+    const lastSpec = () => vi.mocked(PtySession.spawn).mock.calls.at(-1)![0];
+    const modelArg = () => { const a = lastArgs(), i = a.indexOf('--model'); return i < 0 ? undefined : a[i + 1]; };
+    beforeEach(async () => {
+      setProviders([{ name: 'omlx', baseUrl, model: 'Qwen4' }]);
+      writeFileSync(join(home, 'provider-models.json'), JSON.stringify({ [baseUrl]: { checkedAt: Date.now(), models: [{ id: 'Qwen4', contextWindow: 262144, reasoningEfforts: ['high'] }] } }));
+      await m.shutdown();
+      const discover = vi.fn(async () => { throw new Error('not called'); });
+      m = new NodeManager({ home, shell: '/bin/sh', providerModels: new ProviderModels(join(home, 'provider-models.json'), discover) });
+    });
+
+    it('launches with the resolved model and the provider environment, records it, and shows the model as given', async () => {
+      const node = await claude({ profile: 'mechanical', model: 'omlx' }); // built-in effort low: the model serves only high
+      expect(modelArg()).toBe('Qwen4');
+      expect(effortArg()).toBeUndefined();
+      expect(lastSpec().env).toMatchObject({ ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_MODEL: 'Qwen4', CLAUDE_CODE_SUBAGENT_MODEL: 'Qwen4', CLAUDE_CODE_MAX_CONTEXT_TOKENS: '262144' });
+      expect(m.registry.get(node.id)).toMatchObject({ model: 'omlx', provider: 'omlx' });
+      const settings = JSON.parse(readFileSync(join(m.nodeDir(node.id), 'settings.json'), 'utf8'));
+      expect(settings).toMatchObject({ useAutoModeDuringPlan: false, permissions: { deny: ['LSP'] } });
+      m.applyModEvent(node.id, { event: 'session.measure', payload: { model: 'Qwen4', cost: { usd: 0.75 }, rateLimits: [{ window: '5h', usedPercent: 40 }] } as never });
+      expect(m.view(node.id)).toMatchObject({ model: 'omlx', status: { model: 'omlx', costUsd: 0 } });
+      expect(m.view(node.id)!.spentUsd ?? 0).toBe(0);
+      expect(m.usage).toBeUndefined(); // the measure's rate limits are not the account's
+      // A chosen effort the model serves is passed; <provider>/<id> picks another model, with its window unknown.
+      await claude({ model: 'omlx/Other', effort: 'high' });
+      expect([modelArg(), effortArg()]).toEqual(['Other', 'high']);
+      expect(lastSpec().env).not.toHaveProperty('CLAUDE_CODE_MAX_CONTEXT_TOKENS');
+    });
+
+    it('leaves a Claude model\'s launch and spend as they were', async () => {
+      const node = await claude({ model: 'opus' });
+      expect(modelArg()).toBe('opus');
+      expect(lastSpec().env).not.toHaveProperty('ANTHROPIC_BASE_URL');
+      expect(m.registry.get(node.id)!.provider).toBeUndefined();
+      expect(JSON.parse(readFileSync(join(m.nodeDir(node.id), 'settings.json'), 'utf8'))).not.toHaveProperty('useAutoModeDuringPlan');
+      m.applyModEvent(node.id, { event: 'session.measure', payload: { cost: { usd: 0.75 } } });
+      expect(m.view(node.id)).toMatchObject({ spentUsd: 0.75, status: { costUsd: 0.75 } });
+    });
+
+    it('fails a launch whose provider is gone or whose provider list is invalid, rather than reach Anthropic', async () => {
+      const node = await claude({ model: 'omlx' });
+      setProviders([]);
+      expect(m.restart(node.id)).toEqual({ ok: false, error: expect.stringMatching(/names local provider omlx, which is not configured in claude.providers/) });
+      const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+      setProviders([{ name: 'omlx', baseUrl: 'not a url' }]);
+      await expect(claude({ model: 'omlx' })).rejects.toThrow(/claude.providers .* is invalid/);
+      // Claude models still launch while the list is invalid.
+      await claude({ model: 'opus' });
+      expect(modelArg()).toBe('opus');
+      err.mockRestore();
+    });
   });
 
   it('passes a legacy record\'s effort on resume when the account has no model list yet', async () => {
