@@ -6,7 +6,7 @@ import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { HARNESSES, PROFILES, isSupportedEffort } from '../shared/harness-policy.js';
 import { EFFORTS, ISOLATIONS, type Harness, type Profile, type Role } from '../shared/protocol.js';
-import { CLAUDE_ACCOUNT_NAME, CLAUDE_ACCOUNT_NAME_RULE, SETTINGS_PROFILE_DEFAULTS, type SettingsEntry } from '../shared/settings.js';
+import { CLAUDE_ACCOUNT_NAME, CLAUDE_ACCOUNT_NAME_RULE, CLAUDE_PROVIDER_NAME_RULE, SETTINGS_PROFILE_DEFAULTS, isReservedProviderName, type SettingsEntry } from '../shared/settings.js';
 import { homeDir } from './home.js';
 import { expandHome } from './util.js';
 
@@ -50,13 +50,11 @@ const ClaudeAccounts = z.array(z.object({
   }
   if (accounts.filter((a) => !a.configDir).length > 1) issue('at most one account may omit configDir (Claude\'s default home)');
 });
-/** Names Claude Code accepts as --model aliases (checked in Claude Code 2.1.337); a provider named so would hide one. */
-export const CLAUDE_MODEL_ALIASES = ['default', 'best', 'opus', 'sonnet', 'haiku', 'fable', 'mythos', 'opusplan', 'inherit'];
 /**
  * Home file only: local model servers that speak the Anthropic Messages API (docs/harnesses.md, Local models). A Claude
  * node whose model is `<name>` or `<name>/<id>` runs against baseUrl; model is the provider's default id.
  */
-const ProviderName = AccountName.refine((n) => !CLAUDE_MODEL_ALIASES.includes(n.toLowerCase()) && !/^claude-/i.test(n), `must not be a Claude model alias (${CLAUDE_MODEL_ALIASES.join(', ')}) or start with claude-`);
+const ProviderName = AccountName.refine((n) => !isReservedProviderName(n), CLAUDE_PROVIDER_NAME_RULE);
 /** Whether `name` could be a provider's: what a model string's first part must be to name one. */
 export const isProviderName = (name: string): boolean => ProviderName.safeParse(name).success;
 const ClaudeProviders = z.array(z.object({
@@ -67,8 +65,9 @@ const ClaudeProviders = z.array(z.object({
 }).strict()).superRefine((providers, ctx) => {
   const names = new Set<string>();
   for (const p of providers) {
-    if (names.has(p.name)) ctx.addIssue({ code: 'custom', message: `duplicate provider name ${p.name}` });
-    names.add(p.name);
+    // Model strings match provider names in any case.
+    if (names.has(p.name.toLowerCase())) ctx.addIssue({ code: 'custom', message: `duplicate provider name ${p.name}` });
+    names.add(p.name.toLowerCase());
   }
 });
 export type ClaudeProvider = z.infer<typeof ClaudeProviders>[number];

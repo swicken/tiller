@@ -36,9 +36,13 @@ export function briefOf(a: Omit<ArchivedNode, 'brief'>): string | undefined {
   return (head.length > room ? `${head.slice(0, room - 1)}…` : head) + tail;
 }
 
-/** Pi reports a bare model id; keep a matching explicit provider qualifier for reliable CLI replay. */
+/**
+ * Pi reports a bare model id; keep a matching explicit provider qualifier for reliable CLI replay. A Claude node on a local
+ * provider keeps its model string as given (`<provider>` or `<provider>/<id>`), not the id Claude reports, so a follow-up stays on the provider.
+ */
 function archiveModel(rec: NodeRecord, status?: NodeStatus): string | undefined {
   const model = status?.model;
+  if (rec.provider) return rec.model;
   if (rec.harness !== 'pi') return model ?? rec.model;
   if (!model || model === 'unknown') return rec.model;
   if (rec.model?.includes('/') && rec.model.slice(rec.model.indexOf('/') + 1) === model) return rec.model;
@@ -48,7 +52,7 @@ function archiveModel(rec: NodeRecord, status?: NodeStatus): string | undefined 
 /** The archive line for a node being closed. */
 export function archivedOf(rec: NodeRecord, status: NodeStatus | undefined, outcome: Outcome | undefined, rootId: string, fate: BranchFate, closedAt = Date.now()): ArchivedNode {
   const a: Omit<ArchivedNode, 'brief'> = {
-    id: rec.id, rootId, parentId: rec.parentId, title: rec.title, cwd: rec.cwd, model: archiveModel(rec, status), effort: rec.effort, explicit: rec.explicit, effortSource: rec.effortSource, account: rec.account,
+    id: rec.id, rootId, parentId: rec.parentId, title: rec.title, cwd: rec.cwd, model: archiveModel(rec, status), effort: rec.effort, explicit: rec.explicit, effortSource: rec.effortSource, account: rec.account, ...(rec.provider ? { provider: rec.provider } : {}),
     role: roleFor(rec.role, rec.parentId), profile: profileFor(rec.profile, rec.parentId, rec.role), ...(rec.harness && rec.harness !== 'claude' ? { harness: rec.harness } : {}),
     prompt: rec.prompt, sessionId: rec.sessionId, previousSessions: rec.previousSessions, sessionHistory: rec.sessionHistory,
     transcriptPath: rec.transcriptPath, lastAssistantMessage: status?.lastAssistantMessage, outcome, spentUsd: rec.spentUsd, spentIncomplete: rec.spentIncomplete, lastCost: rec.lastCost,

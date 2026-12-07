@@ -411,7 +411,7 @@ List the server in the home file, `~/.tiller/config.json` (or in Settings → **
 ```
 
 Then give a node the model `omlx` to run the provider's default model, or `omlx/<id>` for
-another model it serves. Every way of choosing a model works: `tl spawn --model omlx`, the
+another model it serves. The name matches in any case. Every way of choosing a model works: `tl spawn --model omlx`, the
 spawn dialog, a preset's `model:`, `profiles.claude.<profile>.model` and the legacy roles. The
 node keeps the string as given, so changing the provider's `model` reaches it at its next
 restart. `tl models` lists what each provider serves. A provider is a home-file setting only:
@@ -428,12 +428,14 @@ each checked in Claude Code 2.1.337:
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_ATTRIBUTION_HEADER=0` (keeps the
   prompt prefix stable for the server's prefix cache), `CLAUDE_CODE_AUTO_MODE_SERVER=0` and
   `API_TIMEOUT_MS=3000000` (loading a model and prefilling a long prompt can take minutes).
-- `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, the provider's `contextWindow` or else the window the
-  server reports, and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` when that is between 100k and 1M
+- `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, the provider's `contextWindow` for its default model, or
+  else the window the server reports for the model, and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` when that is between 100k and 1M
   tokens. With neither known, Claude Code assumes 1M tokens for a model it does not recognize.
 - In the node's settings, `useAutoModeDuringPlan: false` (a local prefill can outlast the
   plan-mode classifier) and a deny rule for the `LSP` tool, whose schema would otherwise join
   the prompt mid-session and re-prefill it. The rule adds to a preset's tool restrictions.
+- None of the daemon's own `ANTHROPIC_*` variables, such as `ANTHROPIC_CUSTOM_HEADERS` or
+  `ANTHROPIC_BETAS`: only the ones above reach the server. Other Claude nodes keep them.
 
 **Effort.** Claude Code sends an effort for a model it does not recognize, so a built-in
 effort is passed only when the server lists it among the model's reasoning efforts; one you
@@ -445,9 +447,19 @@ records a provider node's spend as $0 and does not count it toward the account's
 7-day usage.
 
 **Fail closed.** A node whose model names a provider that is no longer configured, or any
-provider while `claude.providers` is invalid, fails to launch with an error saying so. It
-never falls back to Anthropic. Configure the provider again, or restart the node with another
-model.
+provider while `claude.providers` is invalid, fails to launch with an error saying so, and
+`tl restart` refuses before stopping the node. Configure the provider again, or restart the
+node with another model; a restart starts a fresh session, which may run on Anthropic.
+
+**Follow-ups and forks.** The archive keeps a provider node's model string as given and the
+provider it ran on, so a follow-up resumes the session on the same provider, and fails closed
+as above once the provider is gone. A fork of a provider node without a model argument takes
+the source's model string, so it stays on the provider; forks of other nodes keep their usual
+model defaults. A fork or follow-up of a session that ran on a provider is refused when its
+model would run on Anthropic: Anthropic would receive the whole transcript and would most
+likely reject its unsigned thinking blocks. Start a fresh session instead. The reverse is
+allowed: a Claude session can be forked or followed up on a provider, which ignores the
+thinking signatures and spends no Anthropic tokens.
 
 **Not yet supported:** servers that need an API key, and Pi or Codex nodes on a provider.
 

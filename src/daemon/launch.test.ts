@@ -151,6 +151,7 @@ describe('local providers', () => {
     expect(resolveProviderModel([omlx, bare], 'bare/m')).toEqual({ provider: bare, id: 'm' });
     for (const m of ['opus', 'claude-opus-4-5', 'other/x', 'omlxx', undefined]) expect(resolveProviderModel([omlx], m)).toBeUndefined();
     expect(() => resolveProviderModel([bare], 'bare')).toThrow(/no default model/);
+    expect(resolveProviderModel([{ ...omlx, name: 'Omlx' }], 'OMLX/x')).toMatchObject({ id: 'x' }); // any case, as the alias check
   });
 
   let dir = '';
@@ -182,6 +183,16 @@ describe('local providers', () => {
     expect(providerEnv({ ...p, contextWindow: 1048576 })).toMatchObject({ CLAUDE_CODE_MAX_CONTEXT_TOKENS: '1048576' });
     expect(providerEnv({ ...p, contextWindow: 1048576 })).not.toHaveProperty('CLAUDE_CODE_AUTO_COMPACT_WINDOW');
     expect(providerEnv({ ...p, contextWindow: 65536 })).not.toHaveProperty('CLAUDE_CODE_AUTO_COMPACT_WINDOW');
+  });
+
+  it('drops the daemon\'s own ANTHROPIC_* variables for a provider node only', () => {
+    vi.stubEnv('ANTHROPIC_CUSTOM_HEADERS', 'X-Secret: 1');
+    vi.stubEnv('ANTHROPIC_BETAS', 'some-beta');
+    const local = claudeLaunch({ ...input(), provider: { name: 'omlx', baseUrl: 'http://h', model: 'm' } }).env;
+    expect(local).not.toHaveProperty('ANTHROPIC_CUSTOM_HEADERS');
+    expect(local).not.toHaveProperty('ANTHROPIC_BETAS');
+    expect(local).toMatchObject({ ANTHROPIC_BASE_URL: 'http://h' });
+    expect(claudeLaunch({ ...input(), model: 'opus' }).env).toMatchObject({ ANTHROPIC_CUSTOM_HEADERS: 'X-Secret: 1', ANTHROPIC_BETAS: 'some-beta' });
   });
 
   it('leaves a normal Claude launch unchanged', () => {

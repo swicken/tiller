@@ -415,6 +415,8 @@ export class NodeManager extends EventEmitter {
     const adapter = isAgentKind(req.kind) ? adapterFor(req) : undefined;
     const from = req.fork ? await this.forkSource(req) : undefined;
     if (from) req = { ...req, cwd: from.cwd };
+    // A fork of a node on a local provider stays on it unless the spawn names a model.
+    if (from?.provider && req.model === undefined) req = { ...req, model: from.model };
     const parentId = req.parentId ?? null, dir = this.projectDir(req);
     const config = loadConfig(dir, this.home);
     const parent = parentId ? this.registry.get(parentId) : undefined, parentRt = parent && this.runtimes.get(parent.id);
@@ -425,6 +427,8 @@ export class NodeManager extends EventEmitter {
       account: () => this.spawnAccount(req, parent, from),
       validate: (permissionMode, preset) => adapter?.validate({ permissionMode, preset, piExtensions: { setting: config.pi.extensions, cwd: dir, path: this.path } }),
     });
+    const sourceProvider = req.followup?.provider ?? from?.provider;
+    if (adapter?.id === 'claude' && sourceProvider) this.checkStaysLocal(sourceProvider, model, req.followup ? 'follow up' : 'fork');
     this.checkLimits(req, config.limits);
     this.checkDependencies(req);
     if (req.base && isolation !== 'worktree') throw new Error('base is for isolation "worktree" only');
@@ -438,7 +442,9 @@ export class NodeManager extends EventEmitter {
     }
     const rec = this.registry.create({ // the resolved fields, so restart keeps them
       parentId, kind: req.kind, ...(req.harness ? { harness: req.harness } : {}), title: req.title, cwd: req.cwd,
-      model, effort, ...(effortSource ? { effortSource } : {}), ...(adapter ? { explicit } : {}), ...(account ? { account } : {}), permissionMode, role, profile, preset: req.preset,
+      model, effort, ...(effortSource ? { effortSource } : {}), ...(adapter ? { explicit } : {}), ...(account ? { account } : {}),
+      // The source's provider, so launch fails closed (providerOf) when the model still names it but it is gone.
+      ...(sourceProvider ? { provider: sourceProvider } : {}), permissionMode, role, profile, preset: req.preset,
       sessionId: adapter ? req.followup?.sessionId ?? randomUUID() : undefined,
       ...(adapter && adapter.id !== 'claude' && req.followup?.transcriptPath ? { transcriptPath: req.followup.transcriptPath } : {}),
       ...(adapter && adapter.id !== 'claude' && req.followup?.previousSessions ? { previousSessions: req.followup.previousSessions } : {}),
@@ -485,6 +491,17 @@ export class NodeManager extends EventEmitter {
     return account;
   }
 
+  /**
+   * Refuses to continue a session that ran on local provider `source` on Anthropic: Anthropic would receive its whole
+   * transcript, and would most likely reject its unsigned thinking blocks. A model naming `source` passes even when it is
+   * no longer configured (launch then fails closed); the reverse, a Claude session continued on a provider, is allowed.
+   */
+  private checkStaysLocal(source: string, model: string | undefined, verb: 'fork' | 'follow up'): void {
+    const name = model?.split('/')[0] ?? '';
+    if (name.toLowerCase() === source.toLowerCase() || resolveProviderModel(loadConfig(null, this.home).claude.providers, model)) return;
+    throw new Error(`refused: cannot ${verb} a session that ran on local provider ${source} with model "${model ?? 'the default'}", which runs on Anthropic and would receive its transcript; start a fresh session instead`);
+  }
+
   /** CLAUDE_CONFIG_DIR for a node's account (undefined: the default home); throws when its account is no longer configured. */
   private claudeDirOf(rec: { account?: string }): string | undefined {
     return rec.account ? claudeConfigDir(this.home, rec.account) : undefined;
@@ -494,7 +511,7 @@ export class NodeManager extends EventEmitter {
    * The session a fork starts from (node req.fork's, live or archived, from the new node's own tree when both exist), its
    * Claude account and its cwd: the one asked for, else the source's, either falling back to the main checkout for a removed worktree.
    */
-  private async forkSource(req: SpawnRequest): Promise<{ sessionId: string; cwd: string; account?: string }> {
+  private async forkSource(req: SpawnRequest): Promise<{ sessionId: string; cwd: string; account?: string; provider?: string; model?: string }> {
     if (!isAgentKind(req.kind)) throw new Error('fork is for agent nodes only');
     if (!adapterFor(req).capabilities.fork) throw new Error('this harness does not support session forking');
     const src = this.registry.get(req.fork!) ?? await findArchived(this.home, req.fork!, req.parentId ? this.rootIdOf(req.parentId) : undefined);
@@ -504,7 +521,7 @@ export class NodeManager extends EventEmitter {
     if (!src.sessionId || !src.transcriptPath) throw new Error(`refused: ${req.fork} has no session yet to fork`);
     const want = req.cwd || src.cwd, cwd = usableCwd(want);
     if (!cwd) throw new Error(`refused: ${want} no longer exists`);
-    return { sessionId: src.sessionId, cwd, account: src.account };
+    return { sessionId: src.sessionId, cwd, account: src.account, provider: src.provider, model: src.model };
   }
 
   /**
@@ -633,6 +650,11 @@ export class NodeManager extends EventEmitter {
       const selection = restartSelection(rec, loadConfig(this.projectDir(rec), this.home), (name) => loadPreset(name, this.projectDir(rec), this.home));
       if ('error' in selection) return { ok: false, error: selection.error };
       fresh = selection.fresh;
+      try {
+        if (harness === 'claude') this.providerOf({ ...rec, ...fresh }); // likewise its provider, which launch would refuse
+      } catch (err) {
+        return { ok: false, error: (err as Error).message };
+      }
     }
     const previousSessions = sessionChain(rec);
     const sessionHistory = this.priorSessions(id);
@@ -1233,8 +1255,8 @@ export class NodeManager extends EventEmitter {
   }
 
   /**
-   * The local provider a Claude node's model names (see resolveProviderModel), with its window: config's contextWindow,
-   * else the discovered one. Throws rather than let the session reach Anthropic when the model names a provider that is no
+   * The local provider a Claude node's model names (see resolveProviderModel), with its window: config's contextWindow for
+   * the provider's default model, else the discovered one. Throws rather than let the session reach Anthropic when the model names a provider that is no
    * longer configured (the one recorded at its last launch, or any while claude.providers is invalid).
    */
   private providerOf(rec: NodeRecord): ProviderLaunch | undefined {
@@ -1242,14 +1264,14 @@ export class NodeManager extends EventEmitter {
     const listError = claudeProvidersError(this.home);
     const found = resolveProviderModel(loadConfig(null, this.home).claude.providers, rec.model);
     if (!found) {
-      if (rec.provider === name || (listError && isProviderName(name))) {
+      if (rec.provider?.toLowerCase() === name.toLowerCase() || (listError && isProviderName(name))) {
         throw new Error(`model "${rec.model}" names local provider ${name}, which is not configured in claude.providers${listError ? ` (${listError})` : ''}; configure it again, or restart the node with another model`);
       }
       return undefined;
     }
     const { provider, id } = found;
     this.providerModels?.list(provider.baseUrl); // refresh in the background when stale
-    const window = provider.contextWindow ?? this.providerModels?.get(provider.baseUrl)?.models?.find((m) => m.id === id)?.contextWindow;
+    const window = (id === provider.model ? provider.contextWindow : undefined) ?? this.providerModels?.get(provider.baseUrl)?.models?.find((m) => m.id === id)?.contextWindow;
     return { name: provider.name, baseUrl: provider.baseUrl, model: id, ...(window ? { contextWindow: window } : {}) };
   }
 

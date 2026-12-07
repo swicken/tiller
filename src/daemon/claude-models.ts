@@ -216,12 +216,15 @@ function providerModel(m: unknown): ProviderModelInfo | undefined {
   if (!m || typeof m !== 'object' || typeof (m as { id?: unknown }).id !== 'string') return undefined;
   // The server's names, or this daemon's own cache's.
   const o = m as Record<string, unknown>, window = o.max_context_window ?? o.contextWindow;
-  const efforts = Object.hasOwn(o, 'reasoning_efforts') ? o.reasoning_efforts : o.reasoningEfforts;
+  // oMLX's reasoning_efforts: null means the model has no effort setting and [] that oMLX did not detect which. The
+  // cache's reasoningEfforts is already decided: [] means none.
+  const efforts = Object.hasOwn(o, 'reasoning_efforts')
+    ? (o.reasoning_efforts === null ? [] : Array.isArray(o.reasoning_efforts) && o.reasoning_efforts.length ? o.reasoning_efforts : undefined)
+    : o.reasoningEfforts;
   return {
     id: o.id as string,
     ...(typeof window === 'number' && Number.isInteger(window) && window > 0 ? { contextWindow: window } : {}),
-    // oMLX: null means the model has no effort setting; [] means it did not detect which.
-    ...(efforts === null ? { reasoningEfforts: [] } : Array.isArray(efforts) && efforts.length ? { reasoningEfforts: efforts.filter((e): e is string => typeof e === 'string') } : {}),
+    ...(Array.isArray(efforts) ? { reasoningEfforts: efforts.filter((e): e is string => typeof e === 'string') } : {}),
     ...(typeof o.loaded === 'boolean' ? { loaded: o.loaded } : {}),
   };
 }

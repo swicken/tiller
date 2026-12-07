@@ -108,13 +108,14 @@ describe('provider discovery against a fake server', () => {
 
   it('caches by base URL, records a failure and never throws', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const s = await serve({ '/v1/models/status': { models: [{ id: 'm', max_context_window: 65536 }] } });
+    const s = await serve({ '/v1/models/status': { models: [{ id: 'm', max_context_window: 65536 }, { id: 'none', reasoning_efforts: null }] } });
     const file = join(tmp(), 'provider-models.json'), p = new ProviderModels(file);
+    const models = [{ id: 'm', contextWindow: 65536 }, { id: 'none', reasoningEfforts: [] }];
     expect(p.list(s.url)).toBeUndefined(); // never waits: the first check runs in the background
-    await vi.waitFor(() => expect(p.get(s.url)?.models).toEqual([{ id: 'm', contextWindow: 65536 }]));
+    await vi.waitFor(() => expect(p.get(s.url)?.models).toEqual(models));
     expect(await p.refresh('http://127.0.0.1:1')).toMatchObject({ error: expect.any(String) });
     const reloaded = new ProviderModels(file);
-    expect(reloaded.get(s.url)?.models).toEqual([{ id: 'm', contextWindow: 65536 }]);
+    expect(reloaded.get(s.url)?.models).toEqual(models); // "no effort setting" stays so, not unknown
     expect(reloaded.get('http://127.0.0.1:1')?.error).toBeTruthy();
   });
 });

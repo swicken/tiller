@@ -41,6 +41,11 @@ export interface ClaudeAccountsSave { scope: 'home'; revision: string; openedWit
 /** A Claude account name (claude.accounts[].name, claude.account), checked by the daemon and the setup form alike. */
 export const CLAUDE_ACCOUNT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 export const CLAUDE_ACCOUNT_NAME_RULE = 'a name is 1-32 letters, digits, _ or -, starting with a letter or digit';
+/** Names Claude Code accepts as --model aliases (checked in Claude Code 2.1.337); a provider named so would hide one. */
+export const CLAUDE_MODEL_ALIASES = ['default', 'best', 'opus', 'sonnet', 'haiku', 'fable', 'mythos', 'opusplan', 'inherit'];
+/** claude.providers[].name: an account-style name that is no Claude model alias and does not start with claude- (any case), checked by the daemon and the form alike. */
+export const isReservedProviderName = (name: string): boolean => CLAUDE_MODEL_ALIASES.includes(name.toLowerCase()) || /^claude-/i.test(name);
+export const CLAUDE_PROVIDER_NAME_RULE = `must not be a Claude model alias (${CLAUDE_MODEL_ALIASES.join(', ')}) or start with claude-`;
 /** GET /api/settings?claudeConfigDir=PATH: what is there (~/ expanded), and why it can never be a configDir (error). */
 export interface ClaudeConfigDirCheck { exists: boolean; directory: boolean; error?: string }
 export interface SettingsField {

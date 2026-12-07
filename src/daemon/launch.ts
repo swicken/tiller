@@ -186,13 +186,13 @@ export interface ProviderLaunch { name: string; baseUrl: string; model: string; 
 
 /**
  * The provider a Claude model string names, and the model id on it: `<name>` is the provider's default model, `<name>/<id>`
- * is <id>. Undefined when the part before the first `/` is no configured provider (the string goes to Claude as given).
- * Throws for a bare name whose provider sets no default model.
+ * is <id>. The name matches in any case. Undefined when the part before the first `/` is no configured provider (the
+ * string goes to Claude as given). Throws for a bare name whose provider sets no default model.
  */
 export function resolveProviderModel(providers: ClaudeProvider[], model: string | undefined): { provider: ClaudeProvider; id: string } | undefined {
   if (!model) return undefined;
   const slash = model.indexOf('/'), name = slash < 0 ? model : model.slice(0, slash);
-  const provider = providers.find((p) => p.name === name);
+  const provider = providers.find((p) => p.name.toLowerCase() === name.toLowerCase());
   if (!provider) return undefined;
   const id = slash < 0 ? provider.model : model.slice(slash + 1);
   if (!id) throw new Error(`model "${model}": provider ${name} has no default model; set its model in claude.providers or use ${name}/<model id>`);
@@ -226,7 +226,10 @@ export function providerEnv(p: ProviderLaunch): Record<string, string> {
 /** Command line and environment for a Claude node. Run directly as the PTY program, not through a shell. */
 export function claudeLaunch(i: LaunchInput): LaunchSpec {
   // Here, not in nodeEnv: Pi, Codex and terminal nodes never get it (buildChildEnv strips the daemon's own CLAUDE* variables).
-  return { file: 'claude', args: launchArgs(i), env: { ...nodeEnv(i), ...(i.claudeConfigDir ? { CLAUDE_CONFIG_DIR: i.claudeConfigDir } : {}), ...(i.provider ? providerEnv(i.provider) : {}) } };
+  const env = nodeEnv(i);
+  // A provider node gets none of the daemon's own ANTHROPIC_* variables (custom headers, betas, keys): only providerEnv's.
+  if (i.provider) for (const k of Object.keys(env)) if (k.startsWith('ANTHROPIC_')) delete env[k];
+  return { file: 'claude', args: launchArgs(i), env: { ...env, ...(i.claudeConfigDir ? { CLAUDE_CONFIG_DIR: i.claudeConfigDir } : {}), ...(i.provider ? providerEnv(i.provider) : {}) } };
 }
 
 export function launchArgs(i: LaunchInput): string[] {

@@ -7,7 +7,7 @@ import { HARNESSES, HARNESS_LABELS, PROFILES } from '../../src/shared/protocol';
 import { Modal } from '../controls/Modal';
 import { Select } from '../controls/Select';
 import { ThemeChoice } from './ThemeChoice';
-import { CLAUDE_ACCOUNT_NAME, CLAUDE_ACCOUNT_NAME_RULE, type ClaudeConfigDirCheck } from '../../src/shared/settings';
+import { CLAUDE_ACCOUNT_NAME, CLAUDE_ACCOUNT_NAME_RULE, CLAUDE_MODEL_ALIASES, isReservedProviderName, type ClaudeConfigDirCheck } from '../../src/shared/settings';
 import './settings.css';
 
 /** A row of the accounts form. was: the configDir of an account already configured (its name is then read-only). */
@@ -250,7 +250,7 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
       if (conflict) setProviderRows(undefined);
     } finally { setBusy(false); }
   }
-  /** Local model servers (claude.providers), home scope only: a summary with an Edit button, or the form. The daemon checks names against Claude's aliases. */
+  /** Local model servers (claude.providers), home scope only: a summary with an Edit button, or the form. */
   function renderProviders() {
     if (!snapshot) return null;
     const configured = snapshot.claudeProviders ?? [];
@@ -268,7 +268,8 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
     rows.forEach((r, i) => {
       const name = r.name.trim();
       if (!CLAUDE_ACCOUNT_NAME.test(name)) errors[`${i}-name`] = `Use ${CLAUDE_ACCOUNT_NAME_RULE.replace(/^a name is /, '')}.`;
-      else if (rows.slice(0, i).some((o) => o.name.trim() === name)) errors[`${i}-name`] = 'Another server has this name.';
+      else if (isReservedProviderName(name)) errors[`${i}-name`] = `Choose a name that is not a Claude model alias (${CLAUDE_MODEL_ALIASES.join(', ')}) and does not start with claude-.`;
+      else if (rows.slice(0, i).some((o) => o.name.trim().toLowerCase() === name.toLowerCase())) errors[`${i}-name`] = 'Another server has this name.';
       let url: URL | undefined;
       try { url = new URL(r.baseUrl.trim()); } catch { /* reported below */ }
       if (!url || !['http:', 'https:'].includes(url.protocol)) errors[`${i}-url`] = 'Enter an http:// or https:// URL.';
@@ -278,7 +279,7 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
     const note = (key: string) => errors[key] && <p className="settings-account-note settings-error" id={`provider-${key}-error`}>{errors[key]}</p>;
     const described = (key: string) => (errors[key] ? { 'aria-invalid': true, 'aria-describedby': `provider-${key}-error` } : {});
     return <div className="settings-account-setup">
-      <p className="settings-account-note">Servers without an API key only. The default model is what a node whose model is the server’s name uses; the context window overrides the one the server reports.</p>
+      <p className="settings-account-note">Servers without an API key only. The default model is what a node whose model is the server’s name uses; the context window overrides the one the server reports for that default model.</p>
       {rows.map((r, i) => {
         const models = configured.find((p) => p.baseUrl === r.baseUrl.trim())?.discovered?.models ?? [];
         return <fieldset className="settings-account-row" key={r.key}>

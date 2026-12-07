@@ -740,7 +740,9 @@ it('edits local model servers at home scope, checks rows before saving, and sugg
   const field = (id: string) => elements(tree).find((e) => e.props.id === `provider-${id}`)!;
   expect(field('0-name').props.value).toBe('omlx');
   click('Add another server');
-  field('1-name').props.onChange({ target: { value: 'omlx' } }); render();
+  field('1-name').props.onChange({ target: { value: 'Sonnet' } }); render();
+  expect(text(tree)).toContain('not a Claude model alias');
+  field('1-name').props.onChange({ target: { value: 'OMLX' } }); render();
   field('1-url').props.onChange({ target: { value: 'localhost:9000' } }); render();
   field('1-window').props.onChange({ target: { value: '1.5' } }); render();
   expect(text(tree)).toContain('Another server has this name.');

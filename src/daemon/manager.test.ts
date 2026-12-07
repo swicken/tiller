@@ -441,8 +441,10 @@ describe('NodeManager harness delegation and lifecycle', () => {
 
     it('fails a launch whose provider is gone or whose provider list is invalid, rather than reach Anthropic', async () => {
       const node = await claude({ model: 'omlx' });
+      const kill = vi.spyOn(m, 'kill');
       setProviders([]);
       expect(m.restart(node.id)).toEqual({ ok: false, error: expect.stringMatching(/names local provider omlx, which is not configured in claude.providers/) });
+      expect(kill).not.toHaveBeenCalled(); // checked before the node is stopped
       const err = vi.spyOn(console, 'error').mockImplementation(() => {});
       setProviders([{ name: 'omlx', baseUrl: 'not a url' }]);
       await expect(claude({ model: 'omlx' })).rejects.toThrow(/claude.providers .* is invalid/);
@@ -450,6 +452,64 @@ describe('NodeManager harness delegation and lifecycle', () => {
       await claude({ model: 'opus' });
       expect(modelArg()).toBe('opus');
       err.mockRestore();
+    });
+
+    it('matches the provider name in any case, and applies the configured window to the default model only', async () => {
+      setProviders([{ name: 'Omlx', baseUrl, model: 'Qwen4', contextWindow: 50000 }]);
+      await claude({ model: 'omlx' });
+      expect(lastSpec().env).toMatchObject({ ANTHROPIC_BASE_URL: baseUrl, CLAUDE_CODE_MAX_CONTEXT_TOKENS: '50000' });
+      await claude({ model: 'OMLX/Qwen4' });
+      expect(lastSpec().env).toMatchObject({ CLAUDE_CODE_MAX_CONTEXT_TOKENS: '50000' });
+      await claude({ model: 'omlx/Other' });
+      expect(lastSpec().env).not.toHaveProperty('CLAUDE_CODE_MAX_CONTEXT_TOKENS');
+    });
+
+    /** A node whose session has started (transcriptPath comes with SessionStart), with Claude reporting the resolved id. */
+    const started = async (model: string) => {
+      const node = await claude({ model });
+      const transcriptPath = join(home, `${m.registry.get(node.id)!.sessionId}.jsonl`);
+      writeFileSync(transcriptPath, '{}\n');
+      m.registry.update(node.id, { transcriptPath });
+      m.applyModEvent(node.id, { event: 'session.measure', payload: { model: model === 'omlx' ? 'Qwen4' : 'claude-opus-5-5' } as never });
+      return node;
+    };
+    const env = () => lastSpec().env as Record<string, string>;
+
+    it('keeps a fork on the provider unless a model is given, and refuses to fork its session onto Anthropic', async () => {
+      const src = await started('omlx');
+      const fork = await claude({ fork: src.id });
+      expect([modelArg(), lastArgs().includes('--fork-session'), env().ANTHROPIC_BASE_URL]).toEqual(['Qwen4', true, baseUrl]);
+      expect(m.registry.get(fork.id)).toMatchObject({ model: 'omlx', provider: 'omlx' });
+      await claude({ fork: src.id, model: 'omlx/Other' });
+      expect([modelArg(), env().ANTHROPIC_BASE_URL]).toEqual(['Other', baseUrl]);
+      await expect(claude({ fork: src.id, model: 'opus' })).rejects.toThrow(/ran on local provider omlx .* start a fresh session instead/);
+      // A Claude node's fork keeps the usual defaults, and may continue its session on the provider.
+      const plain = await started('sonnet');
+      expect(await claude({ fork: plain.id })).toMatchObject({ model: 'opus' });
+      expect(env()).not.toHaveProperty('ANTHROPIC_BASE_URL');
+      await claude({ fork: plain.id, model: 'omlx' });
+      expect([modelArg(), lastArgs().includes('--fork-session'), env().ANTHROPIC_BASE_URL]).toEqual(['Qwen4', true, baseUrl]);
+    });
+
+    it('archives the model as given and keeps a follow-up on the provider, failing closed once it is gone', async () => {
+      const src = await started('omlx');
+      await m.close(src.id, true);
+      expect(await findArchived(home, src.id)).toMatchObject({ model: 'omlx', provider: 'omlx' });
+      const f = await m.followup(src.id, 'Again');
+      expect([modelArg(), lastArgs().includes('--resume'), env().ANTHROPIC_BASE_URL]).toEqual(['Qwen4', true, baseUrl]);
+      expect(m.registry.get(f.id)).toMatchObject({ model: 'omlx', provider: 'omlx' });
+      await m.close(f.id, true);
+      setProviders([]);
+      const spawns = vi.mocked(PtySession.spawn).mock.calls.length;
+      await expect(m.followup(src.id, 'Again')).rejects.toThrow(/names local provider omlx, which is not configured/);
+      expect(vi.mocked(PtySession.spawn).mock.calls.length).toBe(spawns);
+    });
+
+    it('refuses a follow-up of a provider session on a Claude model', async () => {
+      const src = await started('omlx');
+      await m.close(src.id, true);
+      const a = (await findArchived(home, src.id))!;
+      await expect(m.spawn({ kind: 'claude', title: 'f', cwd: home, byHuman: true, model: 'sonnet', followup: a })).rejects.toThrow(/start a fresh session instead/);
     });
   });
 

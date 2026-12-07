@@ -123,7 +123,7 @@ export const claudeModelOptions = (snapshot: SettingsSnapshot): { value: string;
 /** A note for a Claude model the account's discovered list does not have; none without a list or for a local provider's model. It never blocks saving. */
 export function claudeModelWarning(snapshot: SettingsSnapshot, value: string): string | undefined {
   const list = snapshot.claudeModels;
-  if (snapshot.claudeProviders?.some((p) => p.name === value.trim().split('/')[0])) return undefined;
+  if (snapshot.claudeProviders?.some((p) => p.name.toLowerCase() === value.trim().split('/')[0].toLowerCase())) return undefined;
   if (!value.trim() || !list?.models?.length || findClaudeModel(list, value.trim())) return undefined;
   return `Claude Code${list.version ? ` ${list.version}` : ''} does not list ${value.trim()} for this account. It may still work, as the list can be out of date.`;
 }

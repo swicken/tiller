@@ -286,6 +286,8 @@ export interface ArchivedNode {
   effortSource?: EffortSource;
   /** NodeRecord.account, so a follow-up stays in the same Claude account. */
   account?: string;
+  /** NodeRecord.provider: the local provider its session ran on, so a follow-up stays on it or is refused. */
+  provider?: string;
   role?: Role;
   profile?: Profile;
   /** The first prompt the node was spawned with. */
