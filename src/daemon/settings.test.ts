@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configEntries, loadConfig, profileDefaults } from './config.js';
 import { NodeManager } from './manager.js';
-import { ClaudeModels } from './claude-models.js';
+import { ClaudeModels, ProviderModels } from './claude-models.js';
 import { startServer, type DaemonServer } from './server.js';
 import { claudeAccounts } from './claude-accounts.js';
 import { saveClaudeAccounts, settingsSnapshot, updateSettings } from './settings.js';
@@ -78,8 +78,8 @@ describe('settings persistence', () => {
     write({ limits: { maxDepth: -1, maxChildren: 4 }, roles: { worker: { effort: 'invalid' } }, custom: 'kept' });
     const s = snapshot();
     const runtime = configEntries(project, home), homeRuntime = configEntries(null, home);
-    // claude.accounts is home-file JSON only, never a Settings field.
-    for (const key of Object.keys(runtime).filter(key => !key.startsWith('profiles.') && key !== 'claude.accounts') as (keyof typeof runtime)[]) {
+    // claude.accounts and claude.providers are home-file JSON with their own forms, never Settings fields.
+    for (const key of Object.keys(runtime).filter(key => !key.startsWith('profiles.') && key !== 'claude.accounts' && key !== 'claude.providers') as (keyof typeof runtime)[]) {
       expect(s.entries[key]).toEqual(runtime[key]);
       expect(s.inherited[key]).toEqual(homeRuntime[key]);
     }
@@ -484,4 +484,52 @@ describe('Claude accounts form', () => {
       expect((await request('GET', '?claudeConfigDir=%2Fx&scope=home')).status).toBe(400); // strict: one query or the other
     } finally { vi.unstubAllEnvs(); }
   });
+});
+
+describe('local providers form', () => {
+  const homeFile = () => join(home, 'config.json');
+  const homeJson = () => JSON.parse(fs.readFileSync(homeFile(), 'utf8'));
+  const omlx = { name: 'omlx', baseUrl: 'http://127.0.0.1:9', model: 'Qwen4', contextWindow: 262144 };
+  const body = (claudeProviders: unknown[]) => ({ scope: 'home', revision: snapshot('home').revision, claudeProviders });
+
+  it('replaces the list in the home file, keeps other settings, and shows it with each provider\'s cached models', async () => {
+    await manager.shutdown();
+    fs.writeFileSync(join(home, 'provider-models.json'), JSON.stringify({ [omlx.baseUrl]: { checkedAt: Date.now(), models: [{ id: 'Qwen4', contextWindow: 1048576 }] } }));
+    manager = new NodeManager({ home, shell: '/bin/sh', providerModels: new ProviderModels(join(home, 'provider-models.json'), async () => []) });
+    await server.close();
+    server = await startServer(manager, { port: 0 });
+    fs.writeFileSync(homeFile(), JSON.stringify({ claude: { inheritMcpServers: false } }));
+    const r = await request('POST', '', body([omlx]));
+    expect(r.status).toBe(200);
+    expect(homeJson()).toEqual({ claude: { inheritMcpServers: false, providers: [omlx] } });
+    expect((await r.json()).claudeProviders).toEqual([{ ...omlx, discovered: expect.objectContaining({ models: [{ id: 'Qwen4', contextWindow: 1048576 }] }) }]);
+    // A project-scope snapshot lists them too, for model suggestions.
+    expect((await (await request('GET', `?scope=project&nodeId=${nodeId}`)).json()).claudeProviders).toHaveLength(1);
+    expect((await request('POST', '', body([]))).status).toBe(200);
+    expect(homeJson()).toEqual({ claude: { inheritMcpServers: false } });
+  });
+
+  it('refuses an invalid list, a stale revision, a project scope and a non-admin, writing nothing', async () => {
+    for (const bad of [[{ name: 'opus', baseUrl: 'http://x' }], [{ name: 'p', baseUrl: 'ftp://x' }], [omlx, omlx]]) {
+      const r = await request('POST', '', body(bad));
+      expect(r.status).toBe(400);
+      expect((await r.json()).error).toMatch(/alias|http\(s\) URL|duplicate provider/);
+    }
+    expect((await request('POST', '', { ...body([omlx]), scope: 'project', nodeId })).status).toBe(400);
+    expect((await request('POST', '', body([omlx]), manager.tokenFor(nodeId))).status).toBe(401);
+    expect(fs.existsSync(homeFile())).toBe(false);
+    const stale = body([omlx]);
+    fs.writeFileSync(homeFile(), '{}');
+    expect((await request('POST', '', stale)).status).toBe(409);
+  });
+
+  it('leaves an invalid list in the file to be fixed there, and reports it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    fs.writeFileSync(homeFile(), JSON.stringify({ claude: { providers: [{ name: 'opus', baseUrl: 'http://x' }] } }));
+    expect(await snapshotWithProviders()).toMatchObject({ claudeProviders: [], claudeProvidersError: expect.stringContaining('claude.providers') });
+    const r = await request('POST', '', body([omlx]));
+    expect(r.status).toBe(422);
+    expect(homeJson().claude.providers).toEqual([{ name: 'opus', baseUrl: 'http://x' }]);
+  });
+  const snapshotWithProviders = () => request('GET').then((r) => r.json());
 });

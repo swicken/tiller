@@ -1,5 +1,5 @@
 import { HARNESSES, PROFILES, HARNESS_EFFORTS, EFFORTS } from './harness-policy.js';
-import type { ClaudeModelList } from './protocol.js';
+import type { ClaudeModelList, ProviderModelList } from './protocol.js';
 
 /** Human/admin Settings HTTP contract. null removes an explicit override. */
 export type SettingsScope = 'project' | 'home';
@@ -21,7 +21,15 @@ export interface SettingsSnapshot {
   claudeAccount?: { effective?: string; project?: string };
   /** The models Claude Code lists for claudeAccount.effective (see ClaudeModelList); absent when the daemon does not discover them. */
   claudeModels?: ClaudeModelList;
+  /** Home config claude.providers (empty while that list is invalid), each with its cached discovered models when there are any. */
+  claudeProviders?: (ClaudeProviderEntry & { discovered?: ProviderModelList })[];
+  /** Why the home file's claude.providers is invalid; Settings then leaves fixing it to the file. */
+  claudeProvidersError?: string;
 }
+/** A local model server for Claude nodes (home config claude.providers; see docs/harnesses.md, Local models). */
+export interface ClaudeProviderEntry { name: string; baseUrl: string; model?: string; contextWindow?: number }
+/** POST /api/settings body that replaces claude.providers in the home file. */
+export interface ClaudeProvidersSave { scope: 'home'; revision: string; claudeProviders: ClaudeProviderEntry[] }
 export interface SettingsUpdate { scope: SettingsScope; nodeId?: string; revision: string; changes: Record<string, unknown | null>; /** Required for a project-scope claude.account change. */ homeRevision?: string }
 /**
  * POST /api/settings body that replaces claude.accounts in the home file, matched by name: a kept account keeps its projects.

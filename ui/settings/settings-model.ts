@@ -108,13 +108,22 @@ export const isClaudeModelField = (key: string) => /^(profiles\.claude\.[^.]+|ro
 /** A suggestion's label, such as "opus: Opus 5.5": the alias and what it resolves to (its description's first part, else its ID). */
 export const claudeModelLabel = (m: ClaudeModelInfo) => `${m.value}: ${m.description?.split(' · ')[0] || m.resolvedModel || m.displayName || m.value}`;
 
-/** Suggestions for Claude model fields: the account's discovered models, else Claude's standard aliases. */
-export const claudeModelOptions = (snapshot: SettingsSnapshot): { value: string; label?: string }[] =>
-  snapshot.claudeModels?.models?.length ? snapshot.claudeModels.models.map((m) => ({ value: m.value, label: claudeModelLabel(m) })) : ['opus', 'sonnet', 'haiku'].map((value) => ({ value }));
+/**
+ * Suggestions for Claude model fields: the account's discovered models, else Claude's standard aliases; then each local
+ * provider (its name alone runs its default model) and each model it serves as name/id.
+ */
+export const claudeModelOptions = (snapshot: SettingsSnapshot): { value: string; label?: string }[] => [
+  ...(snapshot.claudeModels?.models?.length ? snapshot.claudeModels.models.map((m) => ({ value: m.value, label: claudeModelLabel(m) })) : ['opus', 'sonnet', 'haiku'].map((value) => ({ value }))),
+  ...(snapshot.claudeProviders ?? []).flatMap((p) => [
+    ...(p.model ? [{ value: p.name, label: `${p.name}: ${p.model} (local)` }] : []),
+    ...(p.discovered?.models ?? []).map((m) => ({ value: `${p.name}/${m.id}`, label: `${p.name}/${m.id} (local)` })),
+  ]),
+];
 
-/** A note for a Claude model the account's discovered list does not have; none without a list. It never blocks saving. */
+/** A note for a Claude model the account's discovered list does not have; none without a list or for a local provider's model. It never blocks saving. */
 export function claudeModelWarning(snapshot: SettingsSnapshot, value: string): string | undefined {
   const list = snapshot.claudeModels;
+  if (snapshot.claudeProviders?.some((p) => p.name === value.trim().split('/')[0])) return undefined;
   if (!value.trim() || !list?.models?.length || findClaudeModel(list, value.trim())) return undefined;
   return `Claude Code${list.version ? ` ${list.version}` : ''} does not list ${value.trim()} for this account. It may still work, as the list can be out of date.`;
 }
