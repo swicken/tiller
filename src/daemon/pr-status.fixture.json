@@ -1,0 +1,208 @@
+{
+ "open": [
+  {
+   "headRefName": "tl/local-models",
+   "isDraft": false,
+   "number": 81,
+   "reviewDecision": "",
+   "state": "OPEN",
+   "statusCheckRollup": [
+    {
+     "__typename": "CheckRun",
+     "completedAt": "0001-01-01T00:00:00Z",
+     "conclusion": "",
+     "detailsUrl": "https://github.com/swicken/tiller/actions/runs/47862617084/job/154521871097",
+     "name": "Validate on macOS",
+     "startedAt": "2026-12-17T17:32:52Z",
+     "status": "QUEUED",
+     "workflowName": "CI"
+    }
+   ],
+   "title": "Run Claude nodes on a local model server (oMLX), with new Claude defaults and model discovery",
+   "url": "https://github.com/swicken/tiller/pull/81",
+   "headRepositoryOwner": {
+    "id": "MDQ6VXNlcjE1NjIxNzA=",
+    "name": "swicken",
+    "login": "swicken"
+   },
+   "isCrossRepository": false
+  }
+ ],
+ "passing": [
+  {
+   "headRefName": "tl/human-questions",
+   "isDraft": false,
+   "number": 75,
+   "reviewDecision": "",
+   "state": "OPEN",
+   "statusCheckRollup": [
+    {
+     "__typename": "CheckRun",
+     "completedAt": "2026-11-17T14:59:19Z",
+     "conclusion": "SUCCESS",
+     "detailsUrl": "https://github.com/swicken/tiller/actions/runs/44107439984/job/134123526733",
+     "name": "Validate on macOS",
+     "startedAt": "2026-11-17T14:55:07Z",
+     "status": "COMPLETED",
+     "workflowName": "CI"
+    }
+   ],
+   "title": "Add questions for the human, and start node from: lines with the node id",
+   "url": "https://github.com/swicken/tiller/pull/75",
+   "headRepositoryOwner": {
+    "id": "MDQ6VXNlcjE1NjIxNzA=",
+    "name": "swicken",
+    "login": "swicken"
+   },
+   "isCrossRepository": false
+  }
+ ],
+ "merged": [
+  {
+   "headRefName": "tl/agora-bus",
+   "isDraft": false,
+   "number": 80,
+   "reviewDecision": "",
+   "state": "MERGED",
+   "statusCheckRollup": [
+    {
+     "__typename": "CheckRun",
+     "completedAt": "2026-11-29T18:33:26Z",
+     "conclusion": "SUCCESS",
+     "detailsUrl": "https://github.com/swicken/tiller/actions/runs/46295654069/job/141448904374",
+     "name": "Validate on macOS",
+     "startedAt": "2026-11-29T18:30:53Z",
+     "status": "COMPLETED",
+     "workflowName": "CI"
+    }
+   ],
+   "title": "feat(agora): bus panel, routing, launcher and the orchestrator as lead (phases 3 and 4)",
+   "url": "https://github.com/swicken/tiller/pull/80",
+   "headRepositoryOwner": {
+    "id": "MDQ6VXNlcjE1NjIxNzA=",
+    "name": "swicken",
+    "login": "swicken"
+   },
+   "isCrossRepository": false
+  }
+ ],
+ "failing": [
+  {
+   "headRefName": "tl/human-questions",
+   "isDraft": false,
+   "number": 75,
+   "reviewDecision": "CHANGES_REQUESTED",
+   "state": "OPEN",
+   "statusCheckRollup": [
+    {
+     "__typename": "CheckRun",
+     "completedAt": "2026-11-17T14:59:19Z",
+     "conclusion": "FAILURE",
+     "detailsUrl": "https://github.com/swicken/tiller/actions/runs/40425730329/job/121930886674",
+     "name": "Validate on macOS",
+     "startedAt": "2026-11-17T14:55:07Z",
+     "status": "COMPLETED",
+     "workflowName": "CI"
+    },
+    {
+     "__typename": "StatusContext",
+     "context": "ci/lint",
+     "state": "ERROR",
+     "targetUrl": "https://ci.example.com/lint/1"
+    },
+    {
+     "__typename": "StatusContext",
+     "context": "ci/docs",
+     "state": "SUCCESS",
+     "targetUrl": "https://ci.example.com/docs/1"
+    }
+   ],
+   "title": "Add questions for the human, and start node from: lines with the node id",
+   "url": "https://github.com/swicken/tiller/pull/75",
+   "headRepositoryOwner": {
+    "id": "MDQ6VXNlcjE1NjIxNzA=",
+    "name": "swicken",
+    "login": "swicken"
+   },
+   "isCrossRepository": false
+  }
+ ],
+ "none": [],
+ "cancelled": [
+  {
+   "headRefName": "tl/local-models",
+   "isDraft": false,
+   "number": 81,
+   "reviewDecision": "",
+   "state": "OPEN",
+   "statusCheckRollup": [
+    {
+     "__typename": "CheckRun",
+     "completedAt": "2026-12-17T17:47:53Z",
+     "conclusion": "CANCELLED",
+     "detailsUrl": "https://github.com/swicken/tiller/actions/runs/47862617084/job/154521871097",
+     "name": "Validate on macOS",
+     "startedAt": "2026-12-17T17:32:52Z",
+     "status": "COMPLETED",
+     "workflowName": "CI"
+    }
+   ],
+   "title": "Run Claude nodes on a local model server (oMLX), with new Claude defaults and model discovery",
+   "url": "https://github.com/swicken/tiller/pull/81",
+   "headRepositoryOwner": {
+    "id": "MDQ6VXNlcjE1NjIxNzA=",
+    "name": "swicken",
+    "login": "swicken"
+   },
+   "isCrossRepository": false
+  }
+ ],
+ "fork": [
+  {
+   "headRefName": "main",
+   "headRepositoryOwner": {
+    "id": "MDQ6VXNlcjExMjMwNzQ5",
+    "login": "mcenkar"
+   },
+   "isCrossRepository": true,
+   "isDraft": false,
+   "number": 36115,
+   "reviewDecision": "REVIEW_REQUIRED",
+   "state": "CLOSED",
+   "statusCheckRollup": [
+    {
+     "__typename": "CheckRun",
+     "completedAt": "2026-06-12T15:07:32Z",
+     "conclusion": "FAILURE",
+     "detailsUrl": "https://github.com/dotCMS/core/actions/runs/27424323847/job/81057919575",
+     "name": "Add Issue to PR / link-issue",
+     "startedAt": "2026-06-12T15:07:25Z",
+     "status": "COMPLETED",
+     "workflowName": "PR opened"
+    },
+    {
+     "__typename": "CheckRun",
+     "completedAt": "2026-10-07T15:31:38Z",
+     "conclusion": "SKIPPED",
+     "detailsUrl": "https://github.com/dotCMS/core/actions/runs/37644610997/job/112872020352",
+     "name": "Publish",
+     "startedAt": "2026-10-07T15:31:38Z",
+     "status": "COMPLETED",
+     "workflowName": "Publish PR Test Image"
+    },
+    {
+     "__typename": "CheckRun",
+     "completedAt": "2026-10-07T15:31:38Z",
+     "conclusion": "SKIPPED",
+     "detailsUrl": "https://github.com/dotCMS/core/actions/runs/37644611165/job/112872024131",
+     "name": "Publish",
+     "startedAt": "2026-10-07T15:31:39Z",
+     "status": "COMPLETED",
+     "workflowName": "Publish PR Test Image"
+    }
+   ],
+   "title": "fix(security): upgrade Bouncy Castle 1.81 → 1.84 (CVE-2025-14813)",
+   "url": "https://github.com/dotCMS/core/pull/36115"
+  }
+ ]
+}

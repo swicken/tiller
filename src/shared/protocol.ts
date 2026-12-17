@@ -230,7 +230,16 @@ export interface NodeRecord {
   forkSession?: string;
   /** The archived node whose session this one continues (followup). */
   followupOf?: string;
+  /** Set while the node's last turn ended on a usage limit or an API throttle; see src/daemon/limits.ts. Persisted so a pending resume survives a restart. */
+  limit?: NodeLimit;
 }
+
+/**
+ * Why a Claude node's turn stopped on an API limit. usage: the plan's usage limit; throttle: a 429 or an overloaded/server
+ * error. resumes: continue messages the daemon has sent in this episode. resumeAt: when the next one is due (ms); absent
+ * when none is (automatic resume off, or it gave up). resetsAt: the usage limit's reset, when known.
+ */
+export interface NodeLimit { kind: 'usage' | 'throttle'; resumes: number; resetsAt?: number; resumeAt?: number; gaveUp?: boolean }
 
 /** Do not disturb: while on (and before `until`, when set) the daemon sends no OS notifications. Not persisted. */
 export interface Dnd { on: boolean; until?: number }
@@ -267,6 +276,28 @@ export interface NodeView extends NodeRecord {
   agora?: AgoraNode;
   /** Spend against the node's cap and its tree's, each present only when that cap is set. `stopped`: why the node gets no new work. */
   budget?: { node?: Budget; tree?: Budget; stopped?: string };
+  /** The pull request for the node's branch (a worktree's, or the one checked out in its cwd), read with gh. Never persisted. */
+  pr?: PrStatus;
+}
+
+/** One CI check of a pull request; url is its details page (for GitHub Actions, the job). */
+export interface PrCheck { name: string; url?: string }
+/**
+ * The newest pull request whose head is a node's branch, as `gh pr list` reports it. Only branches with an upstream on a
+ * GitHub remote are read (docs/worktrees.md#pull-request-status). checks: the combined CI result, 'none' when it has no
+ * checks; failing names each failed check. review: GitHub's review decision, absent when no review is required.
+ */
+export interface PrStatus {
+  number: number;
+  url: string;
+  title: string;
+  branch: string;
+  state: 'open' | 'draft' | 'merged' | 'closed';
+  checks: 'passing' | 'failing' | 'pending' | 'none';
+  failing?: PrCheck[];
+  review?: 'approved' | 'changes' | 'required';
+  /** When it was read. */
+  at: number;
 }
 
 /** Whether Agora (the team bus) is usable from this machine. Every Agora feature in Tiller is off unless `available` is true: the `agora` CLI is on PATH, its daemon answers, and it is attached to a team. */
@@ -526,6 +557,8 @@ export type ClientMessage =
   | { t: 'cap'; id: string; usd: number | null; tree?: boolean } // the human sets a node's spend cap (tree: its root's tree cap); null goes back to the config's
   | { t: 'dnd'; on: boolean; minutes?: number } // do not disturb on (for minutes, else until turned off) or off
   | { t: 'suggestion'; id: string; action: 'insert' | 'dismiss'; at: number } // clear node id's suggested command; insert first types it into the node's shell, without Enter. `at` is the suggestion's: a newer one refuses the action
+  | { t: 'prRefresh'; id: string }           // re-read the PR status of the node's branch now; the result arrives as a node update
+  | { t: 'prFix'; id: string }               // send the node a message, as from the human, with its PR's failing checks and their log tails; replies sent, or error
   | { t: 'sessionOrder'; ids: string[] }    // save the session tab order (root ids, left to right); broadcast to every client
   ;
 

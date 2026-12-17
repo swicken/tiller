@@ -106,6 +106,7 @@ export const ConfigFile = z.object({
    * the root gone, after its last write). digestAfterMinutes: a client regaining focus after this long with no focused
    * client gets an away digest. maxLiveNodes: an agent's spawn is refused once this many nodes are live. maxWorking: Claude
    * nodes working at once; past it a spawn is queued and launched in creation order as nodes stop; 0 is unlimited.
+   * prStatus: show each node's pull request and CI state, read with gh. prPollMinutes: how often every branch is re-read.
    */
   daemon: z.object({
     resumeOnStart: z.boolean().optional(),
@@ -114,6 +115,8 @@ export const ConfigFile = z.object({
     digestAfterMinutes: z.number().nonnegative().optional(),
     maxLiveNodes: z.number().int().nonnegative().optional(),
     maxWorking: z.number().int().nonnegative().optional(),
+    prStatus: z.boolean().optional(),
+    prPollMinutes: z.number().positive().optional(),
   }).strict().optional(),
   /**
    * kinds: how each notify kind is shown; sound means a banner with a sound.
@@ -131,12 +134,14 @@ export const ConfigFile = z.object({
    * this long gets a notice to its parent. maxMessagesPer10Min: messages one sender may send one target in 10 minutes.
    * nodeCapUsd, treeCapUsd: spend caps in USD for one node and for a root with all its descendants (unset: none); at 80
    * percent the parent (or the human) is warned, and at the cap the node or tree gets no new work until the human raises it.
+   * autoResume: a Claude node stopped by a usage limit or an API throttle is told to continue once the limit resets.
    */
   limits: z.object({
     maxDepth: z.number().int().nonnegative().optional(),
     maxChildren: z.number().int().nonnegative().optional(),
     stallMinutes: z.number().positive().optional(),
     maxMessagesPer10Min: z.number().int().positive().optional(),
+    autoResume: z.boolean().optional(),
     nodeCapUsd: z.number().positive().optional(),
     treeCapUsd: z.number().positive().optional(),
   }).strict().optional(),
@@ -182,10 +187,10 @@ export const DEFAULTS = {
   'worktrees.isolation': 'none', 'worktrees.branchPrefix': 'tl/', 'worktrees.include': undefined, 'worktrees.mergeStyle': 'merge', 'worktrees.setup': [], 'worktrees.teardown': [],
   'worktrees.protected': ['main', 'master'], 'worktrees.taskBranch': 'tl/{slug}',
   'gate.command': undefined, 'gate.retries': 2, 'gate.timeoutMinutes': 10,
-  'daemon.resumeOnStart': true, 'daemon.resumeMaxAgeDays': 3, 'daemon.sessionsKeepDays': 14, 'daemon.digestAfterMinutes': 10, 'daemon.maxLiveNodes': 20, 'daemon.maxWorking': 0,
+  'daemon.resumeOnStart': true, 'daemon.resumeMaxAgeDays': 3, 'daemon.sessionsKeepDays': 14, 'daemon.digestAfterMinutes': 10, 'daemon.maxLiveNodes': 20, 'daemon.maxWorking': 0, 'daemon.prStatus': true, 'daemon.prPollMinutes': 3,
   'notifications.kinds.needsYou': 'sound', 'notifications.kinds.errored': 'silent', 'notifications.kinds.done': 'banner', 'notifications.kinds.exited': 'silent', 'notifications.kinds.approval': 'sound',
   'notifications.treeDoneSummary': true, 'notifications.quietHours': undefined,
-  'limits.maxDepth': 3, 'limits.maxChildren': 8, 'limits.stallMinutes': 5, 'limits.maxMessagesPer10Min': 20, 'limits.nodeCapUsd': undefined, 'limits.treeCapUsd': undefined,
+  'limits.maxDepth': 3, 'limits.maxChildren': 8, 'limits.stallMinutes': 5, 'limits.maxMessagesPer10Min': 20, 'limits.nodeCapUsd': undefined, 'limits.treeCapUsd': undefined, 'limits.autoResume': true,
   'agora.enabled': 'auto', 'agora.pollSeconds': 5, 'agora.lead': false,
 } satisfies Flat;
 

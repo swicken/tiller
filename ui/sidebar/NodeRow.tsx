@@ -9,6 +9,7 @@ import { selectNode, toggleCollapsed, useStore } from '../store';
 import { isAgentKind, needsYou } from '../../src/shared/protocol';
 import { ItemChip, tail } from '../agora/ItemChip';
 import { BudgetChips } from '../controls/SpendCap';
+import { PrBadge } from './PrStatus';
 import { accountMismatch, kindTag, KIND_LABEL, statusKind, type Row } from './tree';
 
 export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
@@ -20,11 +21,12 @@ export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
   const agent = isAgentKind(node.kind);
   const model = shortModel(s.model ?? node.model);
   const effort = s.effort ?? node.effort;
-  const branch = node.worktree?.branch ?? s.git?.branch;
+  const branch = node.worktree?.branch ?? s.git?.branch ?? node.pr?.branch;
   const needs = descendants.filter((d) => needsYou(d.status)).length;
   const blocked = s.state === 'blocked' && !s.exited;
   const kind = statusKind(node);
-  const state = kind === 'needs' ? s.state : KIND_LABEL[kind];
+  const limited = !!node.limit && (kind === 'errored' || kind === 'unknown');
+  const state = limited ? (node.limit!.kind === 'usage' ? 'usage limit' : 'throttled') : kind === 'needs' ? s.state : KIND_LABEL[kind];
   const outcome = node.outcome && outcomeLabel(node.outcome);
   // Agora signals show only while the bus is available and this session is on it; the row's own state already says working or idle.
   const member = useStore((st) => (st.agora?.available ? st.agora.member : undefined));
@@ -54,7 +56,7 @@ export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
         </div>
         <div className="row-status">
           <span className={`row-state ${kind}`}>{node.kind === 'terminal' ? `terminal · ${state}` : state}</span>
-          {s.activity && <span className={`row-activity${blocked ? ' warn' : ''}`} title={s.activity}>{s.activity}</span>}
+          {s.activity && <span className={`row-activity${blocked || limited ? ' warn' : ''}`} title={s.activity}>{s.activity}</span>}
         </div>
         {(bus || node.budget || node.gate || node.outcome || node.repoAccount !== undefined || node.worktree?.missing || s.git?.conflicts || hasChanges(node) || collapsed || (s.stalled && !s.exited)) && <div className="row-signals">
           {node.outcome && <span role="note" className={`count${node.outcome.outcome === 'failed' ? ' bad' : ''}`}
@@ -89,7 +91,7 @@ export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
           {effort && <span className="row-effort" title={`Reasoning effort: ${effort}`}>{shortEffort(effort)}</span>}
           {s.contextPct !== undefined && <CtxBar pct={s.contextPct} />}
         </div>}
-        {branch && <div className="row-workspace" title={`Branch: ${branch}`}>{branch}</div>}
+        {branch && <div className="row-workspace" title={`Branch: ${branch}`}>{node.pr && <PrBadge pr={node.pr} />}{branch}</div>}
       </div>
     </div>
   );

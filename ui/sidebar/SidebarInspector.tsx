@@ -4,6 +4,7 @@ import { fmtTokens, shortModel } from '../../src/shared/format';
 import { CtxBar, DiffCounts, outcomeLabel, StateDot } from '../controls/Bits';
 import { AgoraCardView } from '../agora/AgoraCard';
 import { SpendCapFacts } from '../controls/SpendCap';
+import { PrSection } from './PrStatus';
 import { Icon } from '../controls/icons';
 import { accountMismatch, KIND_LABEL, kindTag, statusKind } from './tree';
 import { readPreference, useResizeHandle } from './useResizeHandle';
@@ -94,6 +95,7 @@ export function SidebarInspector({ node, agora, onClose }: { node: NodeView | nu
             {git.conflicts && row('Conflicts', <span className="warn">Merging {git.base} conflicts in {git.conflicts.join(', ')}</span>)}
           </>}
         </dl>
+        {node.pr && <PrSection nodeId={node.id} pr={node.pr} agent={!!agent} />}
         {bus && <><h3>Agora</h3>
           {bus.onBus ? <dl className="inspector-facts">
             {row('Alias', <span className="inspector-path">{bus.alias}</span>)}

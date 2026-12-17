@@ -49,6 +49,8 @@ The layer column says where a key may be set: "project, home" means either file,
 | `daemon.digestAfterMinutes` | number | `10` | home | A window regaining focus after this long with no focused window gets the away digest. |
 | `daemon.maxLiveNodes` | integer | `20` | home | An agent's spawn is refused once this many nodes are live. |
 | `daemon.maxWorking` | integer | `0` | home | Claude nodes working at once; past it a spawn is queued. 0 means no cap. |
+| `daemon.prStatus` | boolean | `true` | home | Show each node's pull request and CI state, read with the `gh` CLI. False runs no `gh` and hides the badges. See [pull request status](worktrees.md#pull-request-status). |
+| `daemon.prPollMinutes` | positive number | `3` | home | How often every branch's pull request is re-read. A turn ending and the inspector's Refresh read sooner. |
 | `notifications.kinds.needsYou` | `banner`, `sound`, `silent` | `sound` | project, home | How a node that needs approval or an answer is notified. |
 | `notifications.kinds.errored` | as above | `silent` | project, home | How a turn that ended in an error is notified. |
 | `notifications.kinds.done` | as above | `banner` | project, home | Level for the tree completion summary, or individual finished turns when tree summaries are disabled. |
@@ -60,13 +62,14 @@ The layer column says where a key may be set: "project, home" means either file,
 | `limits.maxChildren` | integer | `8` | project, home | An agent's spawn is refused when the parent already has this many live children. |
 | `limits.stallMinutes` | positive number | `5` | project, home | A working node with no hook event for this long is marked stalled and its parent is told. |
 | `limits.maxMessagesPer10Min` | positive integer | `20` | project, home | Messages one node may send another in 10 minutes before further sends are refused as a likely loop. |
+| `limits.autoResume` | boolean | `true` | project, home | When a Claude node's turn stops on its plan's usage limit or on an overloaded or throttled API, the daemon tells it to continue once the limit resets (usage) or after a backoff of 1, 2, 4 and 8 minutes (throttling). Off: the node still shows the limit and its reset, and its parent is told. See [sessions.md](sessions.md#usage-limits-and-throttling). |
 | `limits.nodeCapUsd` | positive number | none | home, project stricter | Spend cap in USD for each agent node. At 80 percent its parent (the human, for a root) is told; at the cap the node gets no new work until the human raises it. See [spend caps](agent-roles.md#spend-caps). |
 | `limits.treeCapUsd` | positive number | none | home, project stricter | Spend cap in USD for a root and all its descendants, closed ones included; the human is told at 80 percent and at the cap, where the whole tree gets no new work. |
 | `agora.enabled` | `"auto"`, `"on"`, `"off"` (or `true`, `false`) | `"auto"` | home | Whether Tiller reads Agora, the team bus. `"auto"` and `"on"` (or `true`) use it when the `agora` CLI is on PATH, its daemon answers and it is attached to a team; `"off"` (or `false`) never runs `agora`. The Settings API saves the words. See [Agora](agora.md). |
 | `agora.pollSeconds` | positive number | `5` | home | How often `agora status --json` is read while Agora is available and a UI client is connected or a node is live. |
 | `agora.lead` | boolean | `false` | home | Whether the first live orchestrator (a root Claude node with role orchestrator, not one started by `tl agora-launch`) takes the member's lead on the bus (`agora lead`). See [Agora](agora.md#lead). |
 
-For notification levels, `sound` is a banner with a sound and `silent` sends nothing. The behaviour each key controls is described in the topic documents: [agent-roles.md](agent-roles.md) for roles, the gate and the spawn limits, [worktrees.md](worktrees.md) for the worktree keys and merge approval, [sessions.md](sessions.md) for resume, retention and the digest, [messaging.md](messaging.md) for the message limit and the working cap, and [frontends.md](frontends.md) for notifications.
+For notification levels, `sound` is a banner with a sound and `silent` sends nothing. The behaviour each key controls is described in the topic documents: [agent-roles.md](agent-roles.md) for roles, the gate and the spawn limits, [worktrees.md](worktrees.md) for the worktree keys and merge approval, [sessions.md](sessions.md) for resume, retention, the digest and resuming after usage limits, [messaging.md](messaging.md) for the message limit and the working cap, and [frontends.md](frontends.md) for notifications.
 
 ## Example
 

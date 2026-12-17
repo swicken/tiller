@@ -51,6 +51,8 @@ const clientMessage = z.discriminatedUnion('t', [
   z.object({ t: z.literal('agoraNowRefresh') }),
   z.object({ t: z.literal('agoraRoute'), item: z.string().max(256), note: z.string().max(4000).optional(), nodeId: id.optional(), spawnUnder: id.optional() }),
   z.object({ t: z.literal('agoraLauncher'), enable: z.boolean() }),
+  z.object({ t: z.literal('prRefresh'), id }),
+  z.object({ t: z.literal('prFix'), id }),
   z.object({ t: z.literal('claudeAccounts') }),
   z.object({ t: z.literal('updateCheck') }),
   z.object({ t: z.literal('restartNow') }),
@@ -260,8 +262,11 @@ export async function startServer(manager: NodeManager, opts: { port?: number } 
       case 'detach': c.attached.delete(m.id); c.stalled.delete(m.id); return;
       case 'input': {
         const shellOf = shellNodeId(m.id);
-        if (shellOf === undefined) manager.input(m.id, m.data, m.binary);
-        else manager.shells.input(shellOf, m.data, m.binary);
+        if (shellOf === undefined) {
+          // Typing or a lone Esc hands the node back to the human; escape sequences (focus, mouse, terminal replies, arrows) do not.
+          if (!(m.data.length > 1 && m.data.startsWith('\x1b'))) manager.limits.onHumanInput(m.id);
+          manager.input(m.id, m.data, m.binary);
+        } else manager.shells.input(shellOf, m.data, m.binary);
         return;
       }
       case 'resize': {
@@ -330,6 +335,12 @@ export async function startServer(manager: NodeManager, opts: { port?: number } 
       case 'followup': await manager.followup(m.id, m.prompt, m.title); return;
       case 'diff': sendTo(c, { t: 'diff', id: m.id, ...(await manager.diff(m.id).catch((err: Error) => ({ error: err.message }))) }); return;
       case 'send': sendTo(c, { t: 'sent', id: m.id, result: await deliver(manager, HUMAN, m.id, m.text, { mode: m.mode }) }); return;
+      case 'prRefresh': await manager.prs.refresh([m.id], true); return;
+      case 'prFix': {
+        const text = await manager.prs.failingChecksMessage(m.id).catch((err: Error) => { sendTo(c, { t: 'error', message: `Failing checks not sent: ${err.message}`, id: m.id }); });
+        if (text) sendTo(c, { t: 'sent', id: m.id, result: await deliver(manager, HUMAN, m.id, text) });
+        return;
+      }
       case 'mute':
         if (!manager.mute(m.id, m.muted)) sendTo(c, { t: 'error', message: `no such node: ${m.id}`, id: m.id });
         return;

@@ -77,6 +77,10 @@ add('tl', null, 'tiller', '/Users/scott/workspace/tiller', 'claude', { ...OPUS, 
 add('tl-ui', 'tl', 'ui polish', '/Users/scott/workspace/tiller/ui', 'claude', { ...SONNET, ago: 4_000, activity: 'Edit: ui/NodeRow.tsx', contextPct: 71, contextTokens: 142_000, contextWindow: 200_000, costUsd: 1.18 }, { unread: true });
 add('tl-css', 'tl-ui', 'css review', '/Users/scott/workspace/tiller/ui', 'claude', { ...HAIKU, state: 'done', ago: 12 * MIN, contextPct: 18, contextTokens: 36_000, contextWindow: 200_000, costUsd: 0.07, lastAssistantMessage: 'Reviewed theme.css and sidebar.css.\n\nFindings:\n- The connector lines use border colours from --line, good in both themes.\n- .actions overlaps the age on narrow widths; consider hiding the age at hover (already done).\n- No hard-coded colours outside theme.css except the toast shadow.' });
 add('tl-sh', 'tl-ui', 'shell', '/Users/scott/workspace/tiller/ui', 'terminal', { ago: 40 * MIN });
+// Stopped on limits: the daemon computes the activity line from the node's limit (src/daemon/limits.ts).
+const hmOf = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+add('tl-lim', 'tl-ui', 'docs pass', '/Users/scott/workspace/tiller', 'claude', { ...SONNET, state: 'done', errored: true, ago: 25 * MIN, activity: `usage limit, resets ${hmOf(now + 95 * MIN)}; resumes ${hmOf(now + 98 * MIN)}`, lastAssistantMessage: "You've hit your 5-hour limit · resets 3pm (America/Toronto)" }, { limit: { kind: 'usage', resumes: 0, resetsAt: now + 95 * MIN, resumeAt: now + 98 * MIN } });
+add('tl-thr', 'tl-ui', 'lint fixes', '/Users/scott/workspace/tiller', 'claude', { ...HAIKU, state: 'done', errored: true, ago: 2 * MIN, activity: `API throttled; resumes ${hmOf(now + 2 * MIN)} (retry 2 of 4)`, lastAssistantMessage: 'API Error: 529 Overloaded' }, { limit: { kind: 'throttle', resumes: 1, resumeAt: now + 2 * MIN } });
 add('tl-test', 'tl', 'tests', '/Users/scott/workspace/tiller', 'claude', { ...SONNET, state: 'blocked', ago: 90_000, activity: 'needs approval: Bash: rm -rf node_modules && npm ci && npm test -- --run ui', contextPct: 23, contextTokens: 46_000, contextWindow: 200_000, costUsd: 0.31 }, { unread: true });
 add('tl-d', 'tl', 'daemon', '/Users/scott/workspace/tiller', 'claude', { ...OPUS, state: 'done', ago: 25 * MIN, contextPct: 86, contextTokens: 172_000, contextWindow: 200_000, costUsd: 6.9, lastAssistantMessage: 'The daemon now serves ui/dist and reports /health. All 214 tests pass.' }, { suggestion: { command: 'tl reload', why: 'pick up the new daemon build', at: now - 2 * MIN } });
 add('tl-wt', 'tl', 'worktree gone', '/Users/scott/workspace/tiller/.claude/worktrees/tl-wt', 'claude', { ...SONNET, state: 'done', exited: true, ago: 50 * MIN }, { worktree: { repo: '/Users/scott/workspace/tiller', path: '/Users/scott/workspace/tiller/.claude/worktrees/tl-wt', branch: 'tl/tl-wt', base: 'main', baseSha: '6977f01', missing: true } });
@@ -109,6 +113,15 @@ const budgetOf = (n) => {
   return { ...(node && { node }), ...(tree && { tree }), ...(stopped && { stopped }) };
 };
 for (const n of nodes.values()) n.budget = budgetOf(n);
+
+// Pull requests: "tiller"'s task branch is open, approved and passing; "diff view" fails two checks; dotcms-core is a draft
+// whose checks run. "worktree gone" has none. Refresh re-stamps the read time; Send failing checks logs the message.
+const GH = 'https://github.com/swicken/tiller';
+const prOf = (id, branch, p) => { nodes.get(id).pr = { url: `${GH}/pull/${p.number}`, branch, state: 'open', checks: 'passing', at: now - 2 * MIN, ...p }; };
+prOf('tl', 'tl/phase1', { number: 83, title: 'Phase 1: usage limits, budgets, PR status and status explanations', review: 'approved' });
+prOf('tl-feat', 'tl/tl-feat', { number: 84, title: 'Diff view for worktree nodes', checks: 'failing', review: 'changes',
+  failing: [{ name: 'Validate on macOS', url: `${GH}/actions/runs/40425730329/job/121930886674` }, { name: 'ci/lint', url: 'https://ci.example.com/lint/1' }] });
+prOf('dc', 'feat/push-publish', { number: 3312, url: 'https://github.com/dotCMS/core/pull/3312', title: 'Push publishing: retry failed bundles', state: 'draft', checks: 'pending', review: 'required' });
 
 // Agora sessions, set only when the bus is present.
 if (agora) Object.entries({
@@ -436,6 +449,11 @@ wss.on('connection', (ws) => {
       } break;
       case 'dnd': dnd = m.on ? { on: true, ...(m.minutes && { until: Date.now() + m.minutes * MIN }) } : { on: false }; broadcast({ t: 'dnd', ...dnd }); break;
       case 'sessionOrder': sessionOrder = m.ids; broadcast({ t: 'sessionOrder', ids: sessionOrder }); break;
+      case 'prRefresh': if (n?.pr) { n.pr = { ...n.pr, at: Date.now() }; broadcast({ t: 'node', node: n }); } break;
+      case 'prFix':
+        if (n?.pr?.checks !== 'failing') send({ t: 'error', message: `Failing checks not sent: ${n?.pr ? `PR #${n.pr.number} has no failing checks` : 'no pull request found for this node\'s branch'}`, id: m.id });
+        else { console.log(`failing checks to ${m.id}: ${n.pr.failing.map((c) => c.name).join(', ')}`); send({ t: 'sent', id: m.id, result: { outcome: 'queued', retryable: false, messageId: `m-${Date.now()}` } }); }
+        break;
       case 'send': console.log(`send to ${m.id}:\n${m.text}`); send({ t: 'sent', id: m.id, result: { outcome: 'queued', retryable: false, messageId: `m-${Date.now()}` } }); break;
     }
   });
