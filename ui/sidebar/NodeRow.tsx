@@ -8,6 +8,7 @@ import { RenameInput } from '../controls/RenameInput';
 import { selectNode, toggleCollapsed, useStore } from '../store';
 import { isAgentKind, needsYou } from '../../src/shared/protocol';
 import { ItemChip, tail } from '../agora/ItemChip';
+import { BudgetChips } from '../controls/SpendCap';
 import { PrBadge } from './PrStatus';
 import { accountMismatch, kindTag, KIND_LABEL, statusKind, type Row } from './tree';
 
@@ -57,7 +58,7 @@ export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
           <span className={`row-state ${kind}`}>{node.kind === 'terminal' ? `terminal · ${state}` : state}</span>
           {s.activity && <span className={`row-activity${blocked || limited ? ' warn' : ''}`} title={s.activity}>{s.activity}</span>}
         </div>
-        {(bus || node.gate || node.outcome || node.repoAccount !== undefined || node.worktree?.missing || s.git?.conflicts || hasChanges(node) || collapsed || (s.stalled && !s.exited)) && <div className="row-signals">
+        {(bus || node.budget || node.gate || node.outcome || node.repoAccount !== undefined || node.worktree?.missing || s.git?.conflicts || hasChanges(node) || collapsed || (s.stalled && !s.exited)) && <div className="row-signals">
           {node.outcome && <span role="note" className={`count${node.outcome.outcome === 'failed' ? ' bad' : ''}`}
             aria-label={`Reported task outcome: ${outcome}`}
             title={`Reported task outcome: ${outcome}${node.outcome.summary ?? node.outcome.note ? ` · ${node.outcome.summary ?? node.outcome.note}` : ''}`}>
@@ -75,6 +76,7 @@ export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
           {node.worktree?.missing && <span className="count warn" title="The worktree directory is gone; resume is refused">worktree missing</span>}
           {s.git?.conflicts && <span className="count warn" title={`Merging ${s.git.base} into ${s.git.branch} would conflict in:\n${s.git.conflicts.join('\n')}`}>
             conflicts with base · {s.git.conflicts.length}</span>}
+          <BudgetChips node={node} />
           {node.gate && <GateMark gate={node.gate} />}
           {hasChanges(node) && <span className="count" title={`unmerged work on ${node.status.git!.branch}: merge or close it`}>changes · {node.status.git!.ahead} ahead · {node.status.git!.dirty} dirty</span>}
           {collapsed && <span className="count" title={`${descendants.length} hidden`}>+{descendants.length}</span>}

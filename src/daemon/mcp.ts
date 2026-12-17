@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { dndActive, EFFORTS, finished, ISOLATIONS, NODE_KINDS, ROLES, type ArchivedNode, type Diff, type Dnd, type NodeView, type Outcome, type PrStatus } from '../shared/protocol.js';
 import { updateLine, type Updater } from './update.js';
 import { fmtUsd, subtreeSpend } from '../shared/spend.js';
+import { fmtBudget } from '../shared/budget.js';
 import { treeOrder } from '../shared/tree.js';
 import { loadConfig, type Config } from './config.js';
 import { ADMIN_TOKEN_FILE } from './home.js';
@@ -59,6 +60,7 @@ function summarize(v: NodeView, now: number, all: NodeView[]) {
     model: v.status.model, effort: v.status.effort, contextPct: v.status.contextPct, contextTokens: v.status.contextTokens, contextWindow: v.status.contextWindow, costUsd: v.status.costUsd,
     spentUsd: v.spentUsd, ...(v.spentIncomplete ? { spentIncomplete: true } : {}),
     subtreeSpentUsd: tree.usd, ...(tree.incomplete ? { subtreeSpentIncomplete: true } : {}),
+    ...(v.budget ? { budget: v.budget } : {}),
     worktree: v.worktree && worktreeSummary(v),
     pr: v.pr,
   };
@@ -86,8 +88,11 @@ function modelInfo(n: ReturnType<typeof summarize>): string {
   const me = [n.profile && `profile ${n.profile}`, n.preset && `preset ${n.preset}`, n.model && shortModel(n.model), n.effort && shortEffort(n.effort)].filter(Boolean).join(' ');
   const own = n.spentUsd ?? 0;
   const treeMore = n.subtreeSpentUsd > own || (!!n.subtreeSpentIncomplete && !n.spentIncomplete);
-  const spend = n.subtreeSpentUsd || n.subtreeSpentIncomplete
-    ? fmtUsd(own, n.spentIncomplete) + (treeMore ? ` (tree ${fmtUsd(n.subtreeSpentUsd, n.subtreeSpentIncomplete)})` : '')
+  // Against a cap: "$3.10 of $5 cap"; the tree's cap shows on its root.
+  const { node: capped, tree: treeCap } = n.budget ?? {}, rootCap = !n.parentId ? treeCap : undefined;
+  const spend = n.subtreeSpentUsd || n.subtreeSpentIncomplete || capped || rootCap
+    ? (capped ? `${fmtBudget(capped)} cap` : fmtUsd(own, n.spentIncomplete))
+      + (rootCap ? ` (tree ${fmtBudget(rootCap)} cap)` : treeMore ? ` (tree ${fmtUsd(n.subtreeSpentUsd, n.subtreeSpentIncomplete)})` : '')
     : '';
   return [n.account && `account ${n.account}`, me, n.contextPct !== undefined && `ctx ${Math.round(n.contextPct)}%`, spend].filter(Boolean).map((p) => ` · ${p}`).join('');
 }
@@ -96,7 +101,7 @@ function tree(nodes: ReturnType<typeof summarize>[]): string {
   return treeOrder(nodes).map(({ node: n, depth }) => {
     // The verdict only: the parent's notice already carried the excerpt, and read "outcome" gives the whole report.
     const reported = n.outcome && `reported ${n.outcome.outcome}${n.outcome.gate ? ` (gate ${n.outcome.gate})` : ''}`;
-    const extra = [...n.flags, n.activity, n.gate === 'running' && 'gate running', reported].filter(Boolean).join(', ');
+    const extra = [...n.flags, n.budget?.stopped && 'spend cap reached: no new work', n.activity, n.gate === 'running' && 'gate running', reported].filter(Boolean).join(', ');
     const branch = (n.worktree ? ` ${branchText(n.worktree)}` : '') + (n.pr ? ` ${prText(n.pr)}` : '');
     const kind = n.kind === 'agent' && n.harness ? `agent ${n.harness}` : n.kind;
     const pad = '  '.repeat(depth);
@@ -276,7 +281,7 @@ const spawned = new Map<string, { args: string; result: unknown; at: number }>()
 const tools = {
   list_nodes: tool(
     'List nodes',
-    `List the nodes you can see (yourself, ancestors, siblings, descendants) as an indented tree, after a line of your Claude account's usage (5-hour and 7-day windows, shared by every node in the account). States: working, waiting, blocked, done, unknown, none; armed (waiting on spawn dependencies) and queued (waiting on daemon.maxWorking), with the reason as activity. Flags: errored, interrupted, exited, stale, stalled (working with no hook event for limits.stallMinutes), usage-limit and throttled (the turn stopped on Claude's usage limit or an overloaded API; activity says when the daemon resumes it). "reported <verdict>" follows report_outcome; the full report is in read what "outcome". [agent X] names the harness. Spend is the node's own, then "tree" with descendants; a trailing +, as in $0.12+, marks a lower bound because some usage had no price. A node with its own worktree shows ⎇ branch from base, ↑ commits not in base, ↓ base commits not on the branch, dirty (uncommitted files), merged, and conflicts:N (files that would conflict with base). A node whose branch is pushed to GitHub with a pull request shows PR #N, its state (open, draft, merged, closed), checks:passing/failing/pending with the failing checks' names, and the review decision. Use it to find node ids for send, read or close.`,
+    `List the nodes you can see (yourself, ancestors, siblings, descendants) as an indented tree, after a line of your Claude account's usage (5-hour and 7-day windows, shared by every node in the account). States: working, waiting, blocked, done, unknown, none; armed (waiting on spawn dependencies) and queued (waiting on daemon.maxWorking), with the reason as activity. Flags: errored, interrupted, exited, stale, stalled (working with no hook event for limits.stallMinutes), usage-limit and throttled (the turn stopped on Claude's usage limit or an overloaded API; activity says when the daemon resumes it). "reported <verdict>" follows report_outcome; the full report is in read what "outcome". [agent X] names the harness. Spend is the node's own, then "tree" with descendants; a trailing +, as in $0.12+, marks a lower bound because some usage had no price. With a spend cap it reads "$3.10 of $5 cap" (the tree's on its root); "spend cap reached" means Tiller holds messages to the node and refuses its spawns until the human raises the cap. A node with its own worktree shows ⎇ branch from base, ↑ commits not in base, ↓ base commits not on the branch, dirty (uncommitted files), merged, and conflicts:N (files that would conflict with base). A node whose branch is pushed to GitHub with a pull request shows PR #N, its state (open, draft, merged, closed), checks:passing/failing/pending with the failing checks' names, and the review decision. Use it to find node ids for send, read or close.`,
     {},
     async (c) => {
       const all = c.manager.list();
@@ -625,6 +630,16 @@ isolation "worktree" (agent nodes; a repo with a commit; Claude also needs its o
     async (c, a) => {
       if (!c.manager.mute(nodeId(a), a.muted)) throw new Error(`no such node: ${nodeId(a)}`);
       return { text: `${a.muted ? 'muted' : 'unmuted'} ${nodeId(a)}`, data: { ok: true } };
+    }, true),
+
+  cap: tool(
+    'Set spend cap',
+    'Set a node\'s spend cap in USD (with tree, its root\'s cap for the whole tree); usd null goes back to limits.nodeCapUsd or limits.treeCapUsd. Raising a reached cap releases the held messages and launches. Only the human may call this.',
+    { ...nodeIdArg, usd: z.number().positive().nullable(), tree: z.boolean().optional() },
+    async (c, a) => {
+      if (!c.manager.setCap(nodeId(a), a.usd, a.tree)) throw new Error(`no such node: ${nodeId(a)}`);
+      const b = c.manager.view(nodeId(a))?.budget, shown = a.tree ? b?.tree : b?.node;
+      return { text: `${a.tree ? 'tree ' : ''}spend cap of ${nodeId(a)}: ${shown ? fmtBudget(shown) : 'none'}`, data: { ok: true, budget: b } };
     }, true),
 
   dnd: tool(

@@ -57,4 +57,6 @@ The root's `notifications.kinds.done` level controls its tree summary. Set it to
 
 ## Mute and do not disturb
 
+A node's details show its spend and, for an agent node, its spend cap and its tree's, each with a field to set a new cap and Clear to go back to the configured one; a row shows spend against a cap and turns red when the cap is reached ([spend caps](agent-roles.md#spend-caps)). `tl cap <id> <usd>|none [--tree]` does the same from a shell.
+
 `tl mute <id>` and `tl unmute <id>`, or the bell button on a row, stop and restore one node's notifications; a muted row shows a crossed-out bell, and the mute is kept across restarts. `tl dnd [on|off|1h|30m]`, the "do not disturb 1 h" button in the status bar or the menu bar item stop all notifications until turned off, or for the time given. Do not disturb is not kept across a daemon restart. The status bar shows the time left, and the Dock badge still counts.

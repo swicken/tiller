@@ -95,6 +95,25 @@ add('dc-b', 'dc', 'build', '/Users/scott/code/dotcms-core', 'terminal', { ago: 3
 // Session 3: scratch work, idle.
 add('sc', null, 'scratch', '/tmp/scratch', 'claude', { ...HAIKU, state: 'done', ago: 3 * 3600_000, contextPct: 9, contextTokens: 18_000, contextWindow: 200_000, costUsd: 0.02, lastAssistantMessage: 'Done: wrote /tmp/scratch/out.csv with 120 rows.' });
 
+// Spend caps: "ui polish" is past 80 percent of its cap, "daemon" has reached its, and dotcms-core's tree is past 80 percent.
+nodes.get('tl-ui').capUsd = 1.4;
+nodes.get('tl-d').capUsd = 6.5;
+nodes.get('dc').treeCapUsd = 8;
+const rootOf = (n) => (n.parentId ? rootOf(nodes.get(n.parentId)) : n);
+/** NodeView.budget as the daemon computes it (src/daemon/budget.ts), from capUsd and the root's treeCapUsd. */
+const budgetOf = (n) => {
+  if (n.kind === 'terminal') return undefined;
+  const root = rootOf(n), money = (x) => `$${x.toFixed(2)}`, cap = (x) => `$${Number.isInteger(x) ? x : x.toFixed(2)}`;
+  const node = n.capUsd === undefined ? undefined : { usd: n.spentUsd ?? 0, incomplete: false, cap: n.capUsd };
+  const tree = root.treeCapUsd === undefined ? undefined
+    : { usd: [...nodes.values()].filter((x) => rootOf(x) === root).reduce((t, x) => t + (x.spentUsd ?? 0), 0), incomplete: false, cap: root.treeCapUsd };
+  if (!node && !tree) return undefined;
+  const stopped = tree && tree.usd >= tree.cap ? `its tree's spend cap is reached (${money(tree.usd)} of ${cap(tree.cap)}); the human can raise it with tl cap ${root.id} <usd> --tree`
+    : node && node.usd >= node.cap ? `its spend cap is reached (${money(node.usd)} of ${cap(node.cap)}); the human can raise it with tl cap ${n.id} <usd>` : undefined;
+  return { ...(node && { node }), ...(tree && { tree }), ...(stopped && { stopped }) };
+};
+for (const n of nodes.values()) n.budget = budgetOf(n);
+
 // Pull requests: "tiller"'s task branch is open, approved and passing; "diff view" fails two checks; dotcms-core is a draft
 // whose checks run. "worktree gone" has none. Refresh re-stamps the read time; Send failing checks logs the message.
 const GH = 'https://github.com/swicken/tiller';
@@ -423,6 +442,11 @@ wss.on('connection', (ws) => {
         break;
       }
       case 'mute': if (n) { n.muted = m.muted || undefined; broadcast({ t: 'node', node: n }); } break;
+      case 'cap': if (n) {
+        const root = rootOf(n);
+        if (m.tree) root.treeCapUsd = m.usd ?? undefined; else n.capUsd = m.usd ?? undefined;
+        for (const x of nodes.values()) if (rootOf(x) === root) { x.budget = budgetOf(x); broadcast({ t: 'node', node: x }); }
+      } break;
       case 'dnd': dnd = m.on ? { on: true, ...(m.minutes && { until: Date.now() + m.minutes * MIN }) } : { on: false }; broadcast({ t: 'dnd', ...dnd }); break;
       case 'sessionOrder': sessionOrder = m.ids; broadcast({ t: 'sessionOrder', ids: sessionOrder }); break;
       case 'prRefresh': if (n?.pr) { n.pr = { ...n.pr, at: Date.now() }; broadcast({ t: 'node', node: n }); } break;

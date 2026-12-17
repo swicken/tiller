@@ -47,6 +47,9 @@ const usage = () => `tl: control tiller. With no arguments, start the daemon if 
   tl select <id>                                      show a node in the app (opens the app if it is built)
   tl resume <id>                                      relaunch an exited agent node
   tl mute <id> | unmute <id>                          stop or restart OS notifications for one node
+  tl cap <id> <usd>|none [--tree]                     set a node's spend cap in USD (--tree: its tree's, on its root); none
+                                                      goes back to limits.nodeCapUsd / treeCapUsd; raising a reached cap
+                                                      releases the messages and launches it held
   tl dnd [on|off|1h|30m]                              do not disturb: no OS notifications until off, or for the time given;
                                                       with no argument, show whether it is on
   tl prune                                            remove every exited node that has no live descendant
@@ -71,13 +74,14 @@ const usage = () => `tl: control tiller. With no arguments, start the daemon if 
   tl transcript <id> [--session SID]                  a live or closed node's conversation; SID picks one of its earlier sessions
   tl followup <id> --prompt P [--title T]             continue a closed node's session as a new node that starts on P
   tl spawn [--kind claude|agent|terminal] [--harness claude|pi|codex] --title T [--cwd PATH] [--prompt P] [--model M] [--effort low|medium|high|xhigh|max] [--permission-mode M] [--role orchestrator|worker|none] [--profile orchestrator|implementation|explorer|mechanical|reviewer] [--worktree [--base B]] [--preset NAME] [--request-id ID]
-           [--after ID,ID] [--after-success ID,ID] [--now] [--fork ID] [--account NAME] [--item KEY]
+           [--after ID,ID] [--after-success ID,ID] [--now] [--fork ID] [--account NAME] [--item KEY] [--cap-usd N]
                                                       --kind defaults to claude, or agent with --harness pi|codex or from a Pi or Codex agent; --cwd to here; --after / --after-success
                                                       arm the node until those finish a turn or report
                                                       succeeded; --now launches past daemon.maxWorking instead of queueing;
                                                       --fork starts from a copy of a live or closed node's conversation (cwd: its);
                                                       --base names the branch the worktree forks from and merges into;
                                                       --account picks a Claude account for a root node (human only; children inherit)
+                                                      --cap-usd sets the new node's spend cap (never above limits.nodeCapUsd or its tree's remaining budget)
                                                       --item names the Agora bus item the Claude node works on; Tiller claims it for
                                                       the node's session and releases it when the node is closed (docs/agora.md)
   tl agora-launch [--] <dir> <prompt>                 start a root Claude node in dir on prompt and return at once; Agora runs
@@ -152,7 +156,7 @@ const { values: f, positionals: pos } = parseArgs({
     'permission-mode': { type: 'string' }, role: { type: 'string' }, profile: { type: 'string' }, harness: { type: 'string' }, new: { type: 'boolean' }, 'request-id': { type: 'string' }, force: { type: 'boolean' }, lines: { type: 'string' },
     worktree: { type: 'boolean' }, 'no-app': { type: 'boolean' }, since: { type: 'string' }, follow: { type: 'boolean' }, 'keep-branch': { type: 'boolean' }, discard: { type: 'boolean' }, detached: { type: 'boolean' }, check: { type: 'boolean' }, close: { type: 'boolean' }, 'when-idle': { type: 'boolean' }, stat: { type: 'boolean' }, preset: { type: 'string' },
     after: { type: 'string', multiple: true }, 'after-success': { type: 'string', multiple: true }, now: { type: 'boolean' },
-    fork: { type: 'string' }, root: { type: 'string' }, session: { type: 'string' }, base: { type: 'string' }, account: { type: 'string' }, item: { type: 'string' },
+    fork: { type: 'string' }, root: { type: 'string' }, tree: { type: 'boolean' }, 'cap-usd': { type: 'string' }, session: { type: 'string' }, base: { type: 'string' }, account: { type: 'string' }, item: { type: 'string' },
   },
 });
 /** `--after a,b --after c` as [a, b, c]; undefined when absent. */
@@ -255,6 +259,12 @@ switch (cmd) {
   case 'unmute':
     await call('mute', { nodeId: pos[0] ?? fail(usage()), muted: cmd === 'mute' });
     break;
+  case 'cap': {
+    const usd = pos[1] === 'none' ? null : Number(pos[1]);
+    if (!pos[0] || (usd !== null && !(usd > 0))) fail(usage());
+    await call('cap', { nodeId: pos[0], usd, tree: f.tree });
+    break;
+  }
   case 'dnd': {
     const dur = pos[0]?.match(/^(\d+)(m|h)$/);
     if (pos[0] && pos[0] !== 'on' && pos[0] !== 'off' && !dur) fail(usage());
@@ -279,7 +289,8 @@ switch (cmd) {
     const flag = (k: string) => (f as Record<string, unknown>)[k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)];
     const args = Object.fromEntries([...Object.keys(SPAWN_FIELDS), 'permissionMode', 'requestId'].map((k) => [k, flag(k)]));
     const kind = spawnKind(f.kind as NodeKind | undefined, f.harness as Harness | undefined);
-    await call('spawn', { ...args, kind, cwd: f.cwd ?? (f.fork ? undefined : process.cwd()), isolation: isolation(), after: ids(f.after), afterSuccess: ids(f['after-success']) });
+    await call('spawn', { ...args, kind, cwd: f.cwd ?? (f.fork ? undefined : process.cwd()), isolation: isolation(), after: ids(f.after), afterSuccess: ids(f['after-success']),
+      capUsd: f['cap-usd'] === undefined ? undefined : Number(f['cap-usd']) });
     break;
   }
   case 'diff':
