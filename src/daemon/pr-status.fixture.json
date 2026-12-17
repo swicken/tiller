@@ -19,7 +19,13 @@
     }
    ],
    "title": "Run Claude nodes on a local model server (oMLX), with new Claude defaults and model discovery",
-   "url": "https://github.com/swicken/tiller/pull/81"
+   "url": "https://github.com/swicken/tiller/pull/81",
+   "headRepositoryOwner": {
+    "id": "MDQ6VXNlcjE1NjIxNzA=",
+    "name": "swicken",
+    "login": "swicken"
+   },
+   "isCrossRepository": false
   }
  ],
  "passing": [
@@ -42,7 +48,13 @@
     }
    ],
    "title": "Add questions for the human, and start node from: lines with the node id",
-   "url": "https://github.com/swicken/tiller/pull/75"
+   "url": "https://github.com/swicken/tiller/pull/75",
+   "headRepositoryOwner": {
+    "id": "MDQ6VXNlcjE1NjIxNzA=",
+    "name": "swicken",
+    "login": "swicken"
+   },
+   "isCrossRepository": false
   }
  ],
  "merged": [
@@ -65,7 +77,13 @@
     }
    ],
    "title": "feat(agora): bus panel, routing, launcher and the orchestrator as lead (phases 3 and 4)",
-   "url": "https://github.com/swicken/tiller/pull/80"
+   "url": "https://github.com/swicken/tiller/pull/80",
+   "headRepositoryOwner": {
+    "id": "MDQ6VXNlcjE1NjIxNzA=",
+    "name": "swicken",
+    "login": "swicken"
+   },
+   "isCrossRepository": false
   }
  ],
  "failing": [
@@ -100,7 +118,13 @@
     }
    ],
    "title": "Add questions for the human, and start node from: lines with the node id",
-   "url": "https://github.com/swicken/tiller/pull/75"
+   "url": "https://github.com/swicken/tiller/pull/75",
+   "headRepositoryOwner": {
+    "id": "MDQ6VXNlcjE1NjIxNzA=",
+    "name": "swicken",
+    "login": "swicken"
+   },
+   "isCrossRepository": false
   }
  ],
  "none": [],
@@ -124,7 +148,61 @@
     }
    ],
    "title": "Run Claude nodes on a local model server (oMLX), with new Claude defaults and model discovery",
-   "url": "https://github.com/swicken/tiller/pull/81"
+   "url": "https://github.com/swicken/tiller/pull/81",
+   "headRepositoryOwner": {
+    "id": "MDQ6VXNlcjE1NjIxNzA=",
+    "name": "swicken",
+    "login": "swicken"
+   },
+   "isCrossRepository": false
+  }
+ ],
+ "fork": [
+  {
+   "headRefName": "main",
+   "headRepositoryOwner": {
+    "id": "MDQ6VXNlcjExMjMwNzQ5",
+    "login": "mcenkar"
+   },
+   "isCrossRepository": true,
+   "isDraft": false,
+   "number": 36115,
+   "reviewDecision": "REVIEW_REQUIRED",
+   "state": "CLOSED",
+   "statusCheckRollup": [
+    {
+     "__typename": "CheckRun",
+     "completedAt": "2026-06-12T15:07:32Z",
+     "conclusion": "FAILURE",
+     "detailsUrl": "https://github.com/dotCMS/core/actions/runs/27424323847/job/81057919575",
+     "name": "Add Issue to PR / link-issue",
+     "startedAt": "2026-06-12T15:07:25Z",
+     "status": "COMPLETED",
+     "workflowName": "PR opened"
+    },
+    {
+     "__typename": "CheckRun",
+     "completedAt": "2026-10-07T15:31:38Z",
+     "conclusion": "SKIPPED",
+     "detailsUrl": "https://github.com/dotCMS/core/actions/runs/37644610997/job/112872020352",
+     "name": "Publish",
+     "startedAt": "2026-10-07T15:31:38Z",
+     "status": "COMPLETED",
+     "workflowName": "Publish PR Test Image"
+    },
+    {
+     "__typename": "CheckRun",
+     "completedAt": "2026-10-07T15:31:38Z",
+     "conclusion": "SKIPPED",
+     "detailsUrl": "https://github.com/dotCMS/core/actions/runs/37644611165/job/112872024131",
+     "name": "Publish",
+     "startedAt": "2026-10-07T15:31:39Z",
+     "status": "COMPLETED",
+     "workflowName": "Publish PR Test Image"
+    }
+   ],
+   "title": "fix(security): upgrade Bouncy Castle 1.81 → 1.84 (CVE-2025-14813)",
+   "url": "https://github.com/dotCMS/core/pull/36115"
   }
  ]
 }
