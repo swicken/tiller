@@ -60,6 +60,7 @@ manager.worktrees({ clean: 'startup' }).then((r) => {
 }).catch(logError).then(() => manager.resumeLive()).then(console.log, logError);
 
 manager.agora.start();
+manager.prs.start();
 
 // Delete expired session directories now and once a day.
 const sweepSessions = () => { try { for (const id of manager.sweepSessions()) console.log(`removed expired session directory ${id}`); } catch (err) { logError(err); } };

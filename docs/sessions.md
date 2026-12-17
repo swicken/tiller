@@ -20,6 +20,10 @@ When a root is closed, its `meta.json` gets `closedAt`. On daemon start and once
 
 The daemon appends one JSON line per event to `events.jsonl` in the tree's directory: spawn, close, state changes, report_outcome, each send (the human's, nodes' and the daemon's own notices) with its outcome and text, the final outcome (`settle`) of a send that was queued, withdraw, restart, resume, merge, the arming, queueing, release and launch of held spawns, and a cost snapshot at most once a minute per node. `tl log [id] [--since 2h] [--follow]` prints it; a non-root id shows only that node's events. Message text is kept here, on this machine, so the Transcript tab can show a node's conversations with its parent, its children and its peers, for closed nodes too. Agents in the tree can write this file, so the daemon checks each event's shape when it reads them and shows their text only as plain text.
 
+## Explaining a node's state
+
+`tl explain <id>` prints, in plain sentences, why a node shows its state: the state, when it changed and how (for an idle node, whether its turn ended normally, was interrupted, or was marked done by the stale sweep), the agent's status line, a usage-limit or throttle stop and when the daemon resumes it, a spend cap that holds its messages, the stall timer against `limits.stallMinutes`, the dependencies an armed node waits on, its last hook and lifecycle events with times, the messages waiting for it (in its plugin's inbox or for pasting) with the delivery receipts of the last hour, when its plugin last polled the inbox, its completion gate and outcome, the folder-trust dialog watch while it runs, and its worktree's branch state. `--json` prints the same as data for scripts. The daemon keeps the last 50 events per node in memory only, so after a daemon restart the list starts empty. Agents have the same report as the MCP tool `explain`, for nodes in their scope. It reads what the daemon holds and changes nothing.
+
 ## The away digest
 
 When the app or a browser tab regains focus after more than `daemon.digestAfterMinutes` (default 10) with no focused window, it gets a "While you were away" card built from the event log. It lists, per node, what still needs you, what errored or failed and what finished, with the outcome lines; clicking a row selects the node.
@@ -77,6 +81,27 @@ The tiller daemon restarted (tl reload) while your turn was running, so that tur
 ```
 
 The reason in parentheses is `tl reload`, `update to vX.Y.Z`, `the daemon was stopped` (a plain SIGTERM, for example from launchd) or `unexpected exit` (a crash or a kill). Only resumed agent nodes get it: not terminals, not nodes that were idle or done, and not nodes the resume skipped. The daemon clears every `midTurn` once it has resumed the live set, so each restart sends the message at most once. Claude, Pi and Codex nodes all receive it, since each one's bridge polls the inbox as soon as it starts.
+
+### Usage limits and throttling
+
+When a Claude node's turn ends on an API error, Claude Code sends the StopFailure hook with an `error` type. Two kinds of error are treated as limits rather than plain failures:
+
+- A plan usage limit arrives as `error: "rate_limit"` with a message such as "You've hit your 5-hour limit · resets 2pm (America/Toronto)". The daemon reads the exact reset time from the transcript entry Claude writes for that turn (`quotaLimits.resetsAt`). When that is missing it parses the time in the message, in the daemon's local time zone, and failing that it uses the account's usage readings (a window at 100% and its reset).
+- Throttling arrives as `error: "rate_limit"` without the usage-limit message (an HTTP 429), or as `error: "server_error"` (an HTTP 529 overloaded or another server error). Claude Code retries some of these itself; the daemon acts only once the turn has ended.
+
+The node stays done and errored, but its row reads "usage limit" or "throttled", its activity says when the limit resets and when the daemon resumes it, and `list_nodes` flags it `usage-limit` or `throttled`. The pending resume is saved on the node's record (`limit` in `state.json`), so it survives a daemon restart: a resume whose time passed while the daemon was down is sent right after the restart resumes the node.
+
+At the due time, if the node is live and idle, the daemon queues one message through its inbox, from "tiller (usage limit reset)" or "tiller (API throttled; retry N of 4)":
+
+```
+Your Claude usage limit has reset. It stopped your last turn partway through; your conversation is intact. Check where you were, then continue the task where you stopped, without repeating work that is already done.
+```
+
+A usage limit is resumed 3 minutes after its reset. Claude Code 2.1.234 and later continue a subscription session by themselves at the reset (the `autoContinueAtUsageLimit` setting, on by default), about a minute after it; the margin lets that go first, and the turn it starts cancels the daemon's message. The daemon's resume covers the cases Claude Code skips: the setting turned off, a computer that slept through the reset, or a node whose Claude session was resumed after a restart. When the reset time is unknown the daemon tries every 30 minutes, and after 3 resumes that hit the limit again it gives up. A throttled turn is resumed after 1, 2, 4 and 8 minutes; after the fourth failure the daemon gives up.
+
+The pending resume is cancelled when a new turn starts (Claude Code's own continue, a message, or the daemon's), when the human types into the node, and when the node closes. A turn that ends cleanly ends the episode, and an unrelated error clears the limit. While the daemon will resume a child, its parent is not told of the error, and the child does not get the usual immediate "continue" message, which would only hit the limit again. When the daemon gives up (including when its message cannot be queued, for example because the node exited), or `limits.autoResume` is off, the parent is told once, as "stopped: usage-limit" or "stopped: throttled".
+
+Only Claude nodes are covered. Codex and Pi nodes that stop on a limit show as errored, as before; see [harnesses](harnesses.md#usage-and-quotas).
 
 ## Autostart
 

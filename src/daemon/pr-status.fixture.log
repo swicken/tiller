@@ -1,0 +1,63 @@
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8119610Z  ^[[32m✓^[[39m src/shared/spend.test.ts ^[[2m(^[[22m^[[2m6 tests^[[22m^[[2m)^[[22m^[[32m 3^[[2mms^[[22m^[[39m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8148230Z  ^[[32m✓^[[39m ui/format.test.ts ^[[2m(^[[22m^[[2m1 test^[[22m^[[2m)^[[22m^[[32m 2^[[2mms^[[22m^[[39m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8191820Z 
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8192560Z ^[[31m⎯⎯⎯⎯⎯⎯⎯^[[39m^[[1m^[[41m Failed Tests 1 ^[[49m^[[22m^[[31m⎯⎯⎯⎯⎯⎯⎯^[[39m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8192860Z 
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8193580Z ^[[41m^[[1m FAIL ^[[22m^[[49m src/daemon/gardener.test.ts^[[2m > ^[[22mdue^[[2m > ^[[22mis not due: paused after 2 failures
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8197990Z ^[[31m^[[1mAssertionError^[[22m: expected 'the last run, r3, started less than 2…' to match /paused after 2 failed runs \(last: ca…/^[[39m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8198450Z 
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8198570Z ^[[32m- Expected:^[[39m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8198920Z /paused after 2 failed runs \(last: capped\)/
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8199560Z 
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8199720Z ^[[31m+ Received:^[[39m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8211590Z "the last run, r3, started less than 24 h ago"
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8211800Z 
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8212210Z ^[[36m ^[[2m❯^[[22m src/daemon/gardener.test.ts:^[[2m171:63^[[22m^[[39m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8288520Z     ^[[90m169|^[[39m     ['a rate limit at 80 %', {}, {}, { usage: 80 }, /rate limit is at …
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8288830Z 
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8290110Z     ^[[90m170|^[[39m   ])('is not due: %s', (_, t, cfg, f, reason) => {
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8290860Z     ^[[90m171|^[[39m     expect(due(target(t), { ...gardener, ...cfg }, facts(f))).toMatch(…
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8291580Z     ^[[90m   |^[[39m                                                               ^[[31m^^[[39m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8292100Z     ^[[90m172|^[[39m   });
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8326960Z ^[[2m Test Files ^[[22m ^[[1m^[[31m1 failed^[[39m^[[22m^[[2m | ^[[22m^[[1m^[[32m111 passed^[[39m^[[22m^[[90m (112)^[[39m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8327780Z     ^[[90m173|^[[39m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8328780Z ^[[2m      Tests ^[[22m ^[[1m^[[31m1 failed^[[39m^[[22m^[[2m | ^[[22m^[[1m^[[32m1746 passed^[[39m^[[22m^[[2m | ^[[22m^[[90m1 todo^[[39m^[[90m (1748)^[[39m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8331600Z 
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8341510Z ^[[31m^[[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯^[[22m^[[39m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8342030Z ^[[2m   Start at ^[[22m 00:20:28
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8342650Z ^[[2m   Duration ^[[22m 76.33s^[[2m (tests 93%, import 5%, transform 2%)^[[22m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8342930Z 
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8342940Z 
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8344720Z ^[[2m    Isolate ^[[22m ^[[33m112 workers spawned^[[39m^[[2m · ~77ms startup each (spawn + environment, per file)^[[22m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8345800Z ^[[2m            ^[[22m ^[[2mat least ~4.26s faster with ^[[22m^[[33misolate: false^[[39m^[[2m — reuses workers across files instead of one per file^[[22m
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8346230Z 
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8346240Z 
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.8437930Z ##[error]AssertionError: expected 'the last run, r3, started less than 2…' to match /paused after 2 failed runs \(last: ca…/
+Validate on macOS	UNKNOWN STEP	
+Validate on macOS	UNKNOWN STEP	- Expected:
+Validate on macOS	UNKNOWN STEP	/paused after 2 failed runs \(last: capped\)/
+Validate on macOS	UNKNOWN STEP	
+Validate on macOS	UNKNOWN STEP	+ Received:
+Validate on macOS	UNKNOWN STEP	"the last run, r3, started less than 24 h ago"
+Validate on macOS	UNKNOWN STEP	
+Validate on macOS	UNKNOWN STEP	 ❯ src/daemon/gardener.test.ts:171:63
+Validate on macOS	UNKNOWN STEP	
+Validate on macOS	UNKNOWN STEP	
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.9124110Z ##[error]Process completed with exit code 1.
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:44.9320470Z Post job cleanup.
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.2797380Z [command]/opt/homebrew/bin/git version
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.2885040Z git version 2.55.0
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.2904180Z Copying '/Users/runner/.gitconfig' to '/Users/runner/work/_temp/735b97d5-2fc4-4c2b-81d4-5ab643c40fdd/.gitconfig'
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.2911820Z Temporarily overriding HOME='/Users/runner/work/_temp/735b97d5-2fc4-4c2b-81d4-5ab643c40fdd' before making global git config changes
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.2924400Z Adding repository directory to the temporary git global config as a safe directory
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.2925390Z [command]/opt/homebrew/bin/git config --global --add safe.directory /Users/runner/work/tiller/tiller
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.2983160Z Removing SSH command configuration
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.2988900Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp core\.sshCommand
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.3059180Z [command]/opt/homebrew/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.4003110Z Removing HTTP extra header
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.4007420Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.4072760Z [command]/opt/homebrew/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.4827370Z Removing includeIf entries pointing to credentials config files
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.4831920Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.4896730Z [command]/opt/homebrew/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Validate on macOS	UNKNOWN STEP	2026-10-27T00:21:45.6451460Z Cleaning up orphan processes
