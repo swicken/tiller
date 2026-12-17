@@ -88,7 +88,6 @@ name: reviewer
 description: Reviews a worker's branch or diff against its brief, runs the checks and reports findings without fixing anything.
 disallowedTools: Edit, Write, NotebookEdit
 isolation: none
-effort: medium
 role: worker
 profile: reviewer
 ---

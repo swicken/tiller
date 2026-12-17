@@ -58,11 +58,15 @@ describe('spawnTarget', () => {
 describe('resolveSpawn fields', () => {
   const presets = { p: { model: 'preset-model', effort: 'low', profile: 'reviewer' }, coordinator: { role: 'orchestrator' } } satisfies Record<string, Partial<Preset>>;
   it.each([
-    ['config profile, then legacy role effort', {}, { role: undefined, profile: 'implementation', model: 'cfg-impl', effort: 'high' }],
-    ['preset over config', { preset: 'p' }, { profile: 'reviewer', model: 'preset-model', effort: 'low' }],
-    ['request over preset', { preset: 'p', model: 'req-model', effort: 'max', profile: 'mechanical' }, { profile: 'mechanical', model: 'req-model', effort: 'max' }],
-    ['preset role picks the profile', { preset: 'coordinator' }, { role: 'orchestrator', profile: 'orchestrator', model: 'opus', effort: undefined }],
-    ['root defaults to orchestrator', { parentId: null }, { profile: 'orchestrator', model: 'opus', effort: undefined }],
+    ['config profile, then legacy role effort', {}, { role: undefined, profile: 'implementation', model: 'cfg-impl', effort: 'high', effortSource: 'chosen' }],
+    ['preset over config', { preset: 'p' }, { profile: 'reviewer', model: 'preset-model', effort: 'low', effortSource: 'chosen' }],
+    ['request over preset', { preset: 'p', model: 'req-model', effort: 'max', profile: 'mechanical' }, { profile: 'mechanical', model: 'req-model', effort: 'max', effortSource: 'chosen' }],
+    ['preset role picks the profile', { preset: 'coordinator' }, { role: 'orchestrator', profile: 'orchestrator', model: 'opus', effort: 'high', effortSource: 'builtin' }],
+    ['root defaults to orchestrator', { parentId: null }, { profile: 'orchestrator', model: 'opus', effort: 'high', effortSource: 'builtin' }],
+    ['a follow-up keeps the archived source', { parentId: null, effort: 'high', followup: { effortSource: 'builtin', explicit: [] } as never }, { effort: 'high', effortSource: 'builtin' }],
+    ['a follow-up of a legacy archive with no effort takes the built-in one', { parentId: null, followup: {} as never }, { effort: 'high', effortSource: 'builtin' }],
+    ['a follow-up of a legacy archive with an effort no config sets counts it chosen', { parentId: null, effort: 'low', followup: {} as never }, { effort: 'low', effortSource: 'chosen' }],
+    ['a follow-up of an archive whose spawn chose the effort', { parentId: null, effort: 'low', followup: { explicit: ['effort'] } as never }, { effort: 'low', effortSource: 'chosen' }],
     ['no legacy roles off Claude', { kind: 'agent', harness: 'codex', byHuman: true }, { profile: 'implementation', model: 'gpt-6.1-sol', effort: 'medium' }],
     ['no profile or defaults for a terminal', { kind: 'terminal' }, { profile: undefined, model: undefined, effort: undefined }],
   ] as const)('%s', (_, req, want) => {
@@ -207,21 +211,27 @@ describe('resolveSpawn refusal precedence', () => {
 describe('restartSelection', () => {
   const noPreset = (): never => { throw new Error('no preset'); };
   it.each([
-    ['both when nothing was chosen', { explicit: [] }, { model: 'cfg-impl', effort: 'high' }],
-    ['only effort after a chosen model', { explicit: ['model'] }, { effort: 'high' }],
+    ['both when nothing was chosen', { explicit: [] }, { model: 'cfg-impl', effort: 'high', effortSource: 'chosen' }],
+    ['only effort after a chosen model', { explicit: ['model'] }, { effort: 'high', effortSource: 'chosen' }],
     ['neither when both were chosen', { explicit: ['model', 'effort'] }, {}],
-    ['both for a legacy record without a preset', {}, { model: 'cfg-impl', effort: 'high' }],
-    ['what a legacy record\'s preset leaves unset', { preset: 'm' }, { effort: 'high' }],
+    ['neither, keeping a chosen effort as chosen', { explicit: ['model', 'effort'], effort: 'max', effortSource: 'chosen' }, { effortSource: 'chosen' }],
+    ['both for a legacy record without a preset', {}, { model: 'cfg-impl', effort: 'high', effortSource: 'chosen' }],
+    ['what a legacy record\'s preset leaves unset', { preset: 'm' }, { effort: 'high', effortSource: 'chosen' }],
     ['neither for a legacy record whose preset is gone', { preset: 'gone' }, {}],
-    ['the recorded profile\'s config, then legacy role config', { explicit: [], profile: 'explorer' }, { model: 'legacy-model', effort: 'high' }],
-    ['a root\'s orchestrator defaults', { explicit: [], parentId: null }, { model: 'opus', effort: undefined }],
+    ['the recorded profile\'s config, then legacy role config', { explicit: [], profile: 'explorer' }, { model: 'legacy-model', effort: 'high', effortSource: 'chosen' }],
+    ['a root\'s orchestrator defaults', { explicit: [], parentId: null }, { model: 'opus', effort: 'high', effortSource: 'builtin' }],
   ] as const)('re-resolves %s', (_, over, fresh) => {
     const rec = node({ id: 'n-c', parentId: 'n-p', ...(over as Partial<NodeRecord>) });
     expect(restartSelection(rec, config, (name) => (name === 'm' ? { model: 'preset-model' } : noPreset()))).toEqual({ fresh });
   });
 
   it('does not load the preset of a record with explicit', () => {
-    expect(restartSelection(node({ explicit: [], preset: 'gone' }), config, noPreset)).toEqual({ fresh: { model: 'opus', effort: undefined } });
+    expect(restartSelection(node({ explicit: [], preset: 'gone' }), config, noPreset)).toEqual({ fresh: { model: 'opus', effort: 'high', effortSource: 'builtin' } });
+  });
+
+  it('marks a legacy record\'s re-resolved built-in effort built-in, so a launch checks it', () => {
+    const legacy = node({ id: 'n-c', parentId: 'n-p', profile: 'mechanical', model: 'haiku', effort: 'high' }); // no explicit, no effortSource
+    expect(restartSelection(legacy, base, noPreset)).toEqual({ fresh: { model: 'haiku', effort: 'low', effortSource: 'builtin' } });
   });
 
   it('refuses an effort the harness does not support, naming the harness', () => {

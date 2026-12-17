@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { APPROVAL_ID } from '../shared/protocol.js';
 import { treeOrder } from '../shared/tree.js';
 import { loadConfig } from './config.js';
-import { daemonPort, PORT_FILE, REPO_FILE } from './home.js';
+import { claudeHomes } from './claude-accounts.js';
+import { CLAUDE_MODELS_FILE, ClaudeModels, PROVIDER_MODELS_FILE, ProviderModels } from './claude-models.js';
+import { daemonPort, homeDir, PORT_FILE, REPO_FILE } from './home.js';
 import { terminalBundleFor } from './launch.js';
 import { createNotifier, findBin, runDetached } from './notifier.js';
 import { NodeManager } from './manager.js';
@@ -13,7 +15,8 @@ import { startServer } from './server.js';
 import { logError } from './util.js';
 
 const path = await loginShellPath();
-const manager = new NodeManager({ path });
+const home = homeDir();
+const manager = new NodeManager({ path, home, claudeModels: new ClaudeModels(join(home, CLAUDE_MODELS_FILE), path), providerModels: new ProviderModels(join(home, PROVIDER_MODELS_FILE)) });
 const server = await startServer(manager, { port: daemonPort(manager.home) }).catch((err: NodeJS.ErrnoException) => {
   if (err.code !== 'EADDRINUSE') throw err;
   // Another daemon has the port, such as when `tl autostart on` loads the agent beside a running one. Exit 0 so
@@ -52,6 +55,11 @@ writeFileSync(join(manager.home, REPO_FILE), fileURLToPath(new URL('../..', impo
 if (process.env.TL_DEBUG) manager.on('hook', (id, ev) => console.log(`${new Date().toISOString().slice(11, 23)} hook ${id.slice(0, 6)} ${JSON.stringify({ e: ev.hook_event_name, err: ev.error, tool: ev.tool_name, type: ev.notification_type, prompt: (ev.prompt_id as string | undefined)?.slice(0, 6), msg: ev.message, mode: ev.permission_mode })}`));
 // Never log the admin token: this goes to daemon.log. `tl url` prints the full URL on request.
 console.log(`tiller daemon listening on ${manager.endpoint} (run tl url for the browser UI's URL)\nhome: ${manager.home}`);
+
+// Check each Claude account's models in the background; a launch before this finishes omits built-in efforts.
+for (const dir of claudeHomes(manager.home)) void manager.claudeModels!.refresh(dir);
+// The same for each local provider (claude.providers): its models, windows and efforts.
+for (const p of loadConfig(null, manager.home).claude.providers) void manager.providerModels!.refresh(p.baseUrl);
 
 // Clear worktrees a crash left with no work in them and report the rest; then resume the nodes that were live.
 manager.worktrees({ clean: 'startup' }).then((r) => {

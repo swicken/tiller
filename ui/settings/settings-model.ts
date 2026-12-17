@@ -1,4 +1,4 @@
-import { PROFILES, type ClaudeAccountView, type Harness, type UsageSource } from '../../src/shared/protocol';
+import { findClaudeModel, PROFILES, type ClaudeAccountView, type ClaudeModelInfo, type Harness, type UsageSource } from '../../src/shared/protocol';
 import { SETTINGS_FIELDS, type SettingsField } from '../../src/shared/settings';
 export type { SettingsSnapshot } from '../../src/shared/settings';
 import type { SettingsSnapshot } from '../../src/shared/settings';
@@ -100,6 +100,32 @@ export function accountStatus(snapshot: SettingsSnapshot): string {
   if (project && project === snapshot.projectPath) return `This repository runs in ${effective}.`;
   if (project) return `Currently from ${effective} via ${project}.`;
   return effective ? `Currently from the global default (${effective}).` : 'Currently no account: Claude’s default home.';
+}
+
+/** Claude model fields: task profiles and legacy roles. */
+export const isClaudeModelField = (key: string) => /^(profiles\.claude\.[^.]+|roles\.[^.]+)\.model$/.test(key);
+
+/** A suggestion's label, such as "opus: Opus 5.5": the alias and what it resolves to (its description's first part, else its ID). */
+export const claudeModelLabel = (m: ClaudeModelInfo) => `${m.value}: ${m.description?.split(' · ')[0] || m.resolvedModel || m.displayName || m.value}`;
+
+/**
+ * Suggestions for Claude model fields: the account's discovered models, else Claude's standard aliases; then each local
+ * provider (its name alone runs its default model) and each model it serves as name/id.
+ */
+export const claudeModelOptions = (snapshot: SettingsSnapshot): { value: string; label?: string }[] => [
+  ...(snapshot.claudeModels?.models?.length ? snapshot.claudeModels.models.map((m) => ({ value: m.value, label: claudeModelLabel(m) })) : ['opus', 'sonnet', 'haiku'].map((value) => ({ value }))),
+  ...(snapshot.claudeProviders ?? []).flatMap((p) => [
+    ...(p.model ? [{ value: p.name, label: `${p.name}: ${p.model} (local)` }] : []),
+    ...(p.discovered?.models ?? []).map((m) => ({ value: `${p.name}/${m.id}`, label: `${p.name}/${m.id} (local)` })),
+  ]),
+];
+
+/** A note for a Claude model the account's discovered list does not have; none without a list or for a local provider's model. It never blocks saving. */
+export function claudeModelWarning(snapshot: SettingsSnapshot, value: string): string | undefined {
+  const list = snapshot.claudeModels;
+  if (snapshot.claudeProviders?.some((p) => p.name.toLowerCase() === value.trim().split('/')[0].toLowerCase())) return undefined;
+  if (!value.trim() || !list?.models?.length || findClaudeModel(list, value.trim())) return undefined;
+  return `Claude Code${list.version ? ` ${list.version}` : ''} does not list ${value.trim()} for this account. It may still work, as the list can be out of date.`;
 }
 
 export function cliStatus(source?: Pick<UsageSource, 'installed' | 'executableStatus'>): string {

@@ -255,6 +255,16 @@ describe('archive, history, follow-up and fork', () => {
     expect((await history(home, { rootId: root2 })).map((a) => a.id).sort()).toEqual([kid2, root2].sort());
   });
 
+  it('a follow-up of a node from before explicit and effortSource gets the built-in effort as built-in, never passed unchecked', async () => {
+    setup();
+    const a = await started('legacy', null);
+    m.registry.update(a, { explicit: undefined, effortSource: undefined, effort: undefined });
+    await m.close(a, true);
+    const f = await m.followup(a, 'go on');
+    expect(m.registry.get(f.id)).toMatchObject({ effort: 'high', effortSource: 'builtin' });
+    expect(await argv(f.id)).not.toContain('--effort'); // this daemon has no discovered model list
+  });
+
   it('refuses a second follow-up of the same session while the first is live', async () => {
     setup();
     const a = await started('worker', null);

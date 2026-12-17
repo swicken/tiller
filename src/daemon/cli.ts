@@ -8,6 +8,9 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { configEntries, effectiveProfileEntries, loadConfig } from './config.js';
+import { CLAUDE_MODELS_FILE, PROVIDER_MODELS_FILE } from './claude-models.js';
+import { expandHome } from './util.js';
+import type { ClaudeModelList, ProviderModelList } from '../shared/protocol.js';
 import { gateFor } from './completion-gate.js';
 import { promptPath } from './launch.js';
 import { listPresets } from './presets.js';
@@ -19,6 +22,7 @@ import { buildChildEnv, loginShellPath } from './pty.js';
 import { formatEvent, listSessions, parseSince, readEvents, readNewEvents, sessionDir, type EventCursor, type SessionEvent } from './sessions.js';
 import { fmtAge } from '../shared/format.js';
 import { fmtUsd } from '../shared/spend.js';
+import { providerWindow } from '../shared/settings.js';
 import { HARNESSES, type Harness, type NodeKind } from '../shared/protocol.js';
 import { carry, mainCheckout, protectedBranches, runCommands, WORKTREES_DIR } from './worktree.js';
 import { cancelDrain, drainDaemon, restartDaemon, findDaemon, humanEnv, pickOrchestrator, spawnReload, startDaemon, upDir, type OrchestratorCandidate } from './up.js';
@@ -86,6 +90,7 @@ const usage = () => `tl: control tiller. With no arguments, start the daemon if 
   tl presets [--cwd P]                                list the spawn presets in effect for a directory and the file each comes from
   tl trust [--cwd P] | untrust [--cwd P]             allow or revoke repo setup/teardown and completion-gate commands (human only)
   tl config [--cwd P]                                 show the effective config for a directory and which file each key came from
+  tl models                                           the models Claude Code last listed for each Claude account, and each local provider's (the daemon checks at start)
   tl gate [--cwd P]                                   run the configured completion gate command once in a directory and print the result
   tl worktrees [--cwd P]                            list node worktrees, orphans and kept branches for this repo
   tl worktrees clean [--force] [--cwd P]              remove orphans and kept branches that are clean and merged; --force removes all
@@ -234,6 +239,27 @@ switch (cmd) {
       console.log(`${k}: ${value === undefined ? unset : Array.isArray(value) ? JSON.stringify(value) : value}  [${source}]`);
     }
     break;
+  case 'models': {
+    const read = <T,>(file: string): Record<string, T> | undefined => { try { return JSON.parse(readFileSync(join(home, file), 'utf8')); } catch { return undefined; } };
+    const cache = read<ClaudeModelList>(CLAUDE_MODELS_FILE), providerCache = read<ProviderModelList>(PROVIDER_MODELS_FILE) ?? {};
+    const { accounts, providers } = loadConfig(null, home).claude;
+    if (!cache && !providers.length) fail('no Claude models discovered yet; the daemon checks each account when it starts');
+    for (const [dir, list] of Object.entries(cache ?? {})) {
+      const name = dir ? accounts.find((a) => a.configDir && expandHome(a.configDir) === dir)?.name ?? dir : 'default Claude home';
+      console.log(`${name}: Claude Code ${list.version ?? '(version unknown)'}, checked ${new Date(list.checkedAt).toLocaleString()}${list.error ? `; failed: ${list.error}` : ''}`);
+      for (const m of list.models ?? []) console.log(`  ${m.value}\t${m.resolvedModel ?? ''}\teffort: ${m.supportsEffort === false ? 'none' : m.supportedEffortLevels?.join(',') ?? 'unknown'}`);
+    }
+    // Local providers (claude.providers): `<name>` runs the default model, `<name>/<id>` any listed one.
+    for (const p of providers) {
+      const list = providerCache[p.baseUrl];
+      console.log(`${p.name} (local, ${p.baseUrl}): default ${p.model ?? '(none)'}${list ? `, checked ${new Date(list.checkedAt).toLocaleString()}${list.error ? `; failed: ${list.error}` : ''}` : ', not checked yet'}`);
+      for (const m of list?.models ?? []) {
+        const w = providerWindow(p, m.id, m.contextWindow), server = m.contextWindow !== undefined && m.contextWindow !== w ? ` (server ${m.contextWindow})` : '';
+        console.log(`  ${p.name}/${m.id}\twindow: ${w}${server}\teffort: ${m.reasoningEfforts ? m.reasoningEfforts.join(',') || 'none' : 'unknown'}${m.loaded ? '\tloaded' : ''}`);
+      }
+    }
+    break;
+  }
   case 'gate': {
     const dir = cwdArg();
     // The config the daemon reads for a node here: the main checkout's for one of its worktrees, else this directory's.

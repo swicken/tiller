@@ -75,6 +75,9 @@
 .settings-clis ul { list-style: none; padding: 0; margin: 16px 0; }
 .settings-clis li { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 6px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .settings-clis li small { grid-column: 2; color: var(--dim); overflow-wrap: anywhere; }
+.settings-providers { list-style: none; padding: 0; margin: 0 0 8px; }
+.settings-providers li { padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.settings-providers li small { display: block; color: var(--dim); margin-top: 2px; }
 .settings-dialog ::selection { background: var(--sel); color: var(--fg); }
 .settings-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 /* The search wrapper owns its single focus indicator. */

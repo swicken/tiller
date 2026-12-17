@@ -1,6 +1,6 @@
-import { harnessFor, isAgentKind, profileFor, type Effort, type Harness, type Isolation, type NodeRecord, type Profile, type Role } from '../shared/protocol.js';
+import { harnessFor, isAgentKind, profileFor, type Effort, type EffortSource, type Harness, type Isolation, type NodeRecord, type Profile, type Role } from '../shared/protocol.js';
 import { isSupportedEffort } from '../shared/harness-policy.js';
-import { profileDefaults, type Config } from './config.js';
+import { builtinEffort, profileDefaults, type Config } from './config.js';
 import { roleFor } from './launch.js';
 import type { SpawnRequest } from './manager.js';
 import type { Preset } from './presets.js';
@@ -19,6 +19,12 @@ export function spawnTarget(req: SpawnRequest, parent?: NodeRecord): SpawnReques
 /** A node's model and effort defaults on `harness`: its profile's harness config, then legacy Claude role defaults. */
 export const nodeDefaults = (config: Config, harness: Harness, n: { profile?: Profile; parentId: string | null; role?: Role }) =>
   profileDefaults(config, harness, profileFor(n.profile, n.parentId, n.role), roleFor(n.role, n.parentId));
+/** Whether nodeDefaults' effort is Tiller's built-in default. */
+export const nodeBuiltinEffort = (config: Config, harness: Harness, n: { profile?: Profile; parentId: string | null; role?: Role }) =>
+  builtinEffort(config, harness, profileFor(n.profile, n.parentId, n.role), roleFor(n.role, n.parentId));
+
+/** The source of an effort nodeDefaults resolved; none without an effort. */
+const defaultSource = (effort: Effort | undefined, builtin: boolean): EffortSource | undefined => (effort === undefined ? undefined : builtin ? 'builtin' : 'chosen');
 
 export interface SpawnPolicyInput {
   req: SpawnRequest;
@@ -39,6 +45,7 @@ export interface SpawnPolicy {
   profile?: Profile;
   model?: string;
   effort?: Effort;
+  effortSource?: EffortSource;
   explicit?: ('model' | 'effort')[];
   account?: string;
   permissionMode?: string;
@@ -57,6 +64,11 @@ export function resolveSpawn(i: SpawnPolicyInput): SpawnPolicy {
   const profile = adapterId ? profileFor(req.profile ?? p.profile, parentId, role) : undefined;
   const defaults: Pick<NodeRecord, 'model' | 'effort'> = adapterId ? nodeDefaults(config, adapterId, { profile, parentId, role }) : {};
   const model = req.model ?? p.model ?? defaults.model, effort = req.effort ?? p.effort ?? defaults.effort;
+  const builtin = adapterId ? nodeBuiltinEffort(config, adapterId, { profile, parentId, role }) : false;
+  // A follow-up's effort is the archived node's, so its source is too. An archive from before the field predates built-in
+  // Claude efforts, so its effort was chosen.
+  const effortSource = req.followup && req.effort !== undefined ? req.followup.effortSource ?? 'chosen'
+    : (req.effort ?? p.effort) !== undefined ? defaultSource(effort, false) : defaultSource(effort, builtin);
   // A follow-up's model and effort come from the archived node, so its own record says which were chosen.
   const explicit = req.followup ? req.followup.explicit : (['model', 'effort'] as const).filter((k) => (req[k] ?? p[k]) !== undefined);
   if (adapterId === 'codex' && effort && !isSupportedEffort('codex', effort)) throw new Error(`unsupported Codex effort: ${effort}`);
@@ -84,14 +96,14 @@ export function resolveSpawn(i: SpawnPolicyInput): SpawnPolicy {
   if (adapterId) i.validate(permissionMode, p);
   const isolation = req.isolation ?? p.isolation ?? (!adapterId || isOrchestrator ? 'none' : config.worktrees.isolation);
   if (isolation === 'worktree' && !adapterId) throw new Error('isolation "worktree" is for agent nodes only');
-  return { role, profile, model, effort, explicit, account, permissionMode, isolation };
+  return { role, profile, model, effort, effortSource, explicit, account, permissionMode, isolation };
 }
 
 /**
  * Restart's re-resolved model and effort: those the spawn did not choose (NodeRecord.explicit) from the current config.
  * A legacy record without explicit counts what its preset sets as chosen; an unloadable preset keeps both.
  */
-export function restartSelection(rec: NodeRecord, config: Config, loadPreset: (name: string) => Partial<Preset>): { fresh: Pick<NodeRecord, 'model' | 'effort'> } | { error: string } {
+export function restartSelection(rec: NodeRecord, config: Config, loadPreset: (name: string) => Partial<Preset>): { fresh: Pick<NodeRecord, 'model' | 'effort' | 'effortSource'> } | { error: string } {
   const harness = harnessFor(rec), d = nodeDefaults(config, harness, rec);
   let explicit = rec.explicit;
   if (!explicit && rec.preset) {
@@ -100,7 +112,9 @@ export function restartSelection(rec: NodeRecord, config: Config, loadPreset: (n
       explicit = (['model', 'effort'] as const).filter((k) => p[k] !== undefined);
     } catch { explicit = ['model', 'effort']; }
   }
-  const fresh = { ...(explicit?.includes('model') ? {} : { model: d.model }), ...(explicit?.includes('effort') ? {} : { effort: d.effort }) };
+  const kept = explicit?.includes('effort');
+  const fresh: Pick<NodeRecord, 'model' | 'effort' | 'effortSource'> = { ...(explicit?.includes('model') ? {} : { model: d.model }),
+    ...(kept ? rec.effort === undefined ? {} : { effortSource: 'chosen' as const } : { effort: d.effort, effortSource: defaultSource(d.effort, nodeBuiltinEffort(config, harness, rec)) }) };
   if (fresh.effort && !isSupportedEffort(harness, fresh.effort)) return { error: `unsupported ${harness} effort: ${fresh.effort}` };
   return { fresh };
 }

@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { token } from '../url';
 import { refreshUsage, send } from '../conn';
 import { useStore } from '../store';
-import { accountOptionLabel, accountStatus, accountsError, buildChanges, cliStatus, fieldPreview, groups, inputValue, optionLabel, profileFields, type Field, type Scope, type SettingsSnapshot } from './settings-model';
+import { accountOptionLabel, accountStatus, accountsError, buildChanges, claudeModelOptions, claudeModelWarning, cliStatus, isClaudeModelField, fieldPreview, groups, inputValue, optionLabel, profileFields, type Field, type Scope, type SettingsSnapshot } from './settings-model';
 import { HARNESSES, HARNESS_LABELS, PROFILES } from '../../src/shared/protocol';
 import { Modal } from '../controls/Modal';
 import { Select } from '../controls/Select';
 import { ThemeChoice } from './ThemeChoice';
 import { AgoraLauncherChoice } from '../agora/Launcher';
-import { CLAUDE_ACCOUNT_NAME, CLAUDE_ACCOUNT_NAME_RULE, type ClaudeConfigDirCheck } from '../../src/shared/settings';
+import { CLAUDE_ACCOUNT_NAME, CLAUDE_ACCOUNT_NAME_RULE, CLAUDE_MODEL_ALIASES, PROVIDER_DEFAULT_WINDOW, isReservedProviderName, providerWindow, type ClaudeConfigDirCheck } from '../../src/shared/settings';
 import './settings.css';
 
 /** A row of the accounts form. was: the configDir of an account already configured (its name is then read-only). */
@@ -19,6 +19,8 @@ type SetupRow = { key: number; name: string; configDir: string; create: boolean;
  * changed and left, which is when its error appears.
  */
 type Setup = { configure: boolean; name: string; home?: boolean; alternates: SetupRow[]; original: string[]; touched: Record<string, 'dirty' | 'shown'>; confirm: boolean };
+/** A row of the local models form (claude.providers); contextWindow is the raw input, empty for none. */
+type ProviderRow = { key: number; name: string; baseUrl: string; model: string; contextWindow: string };
 let rowKeys = 0;
 const suggestDir = (name: string) => `~/.claude-${name}`;
 const newRow = (): SetupRow => ({ key: ++rowKeys, name: '', configDir: suggestDir(''), create: true });
@@ -67,6 +69,8 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
   const [seeded, setSeeded] = useState(false);
   // What is at each typed config directory, keyed by that path, so a late reply for an older value never shows for a newer one.
   const [dirChecks, setDirChecks] = useState<Record<string, ClaudeConfigDirCheck>>({});
+  // The local models form (undefined: closed).
+  const [providerRows, setProviderRows] = useState<ProviderRow[]>();
   const setupDirs = (setup?.alternates ?? []).filter(changedDir).map((a) => a.configDir.trim()).filter(Boolean).join('\n');
   useEffect(() => {
     const pending = setupDirs.split('\n').filter((dir) => dir && !dirChecks[dir]);
@@ -98,7 +102,7 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
     const controller = new AbortController();
     setSnapshot(undefined); setBusy(true); setError(''); setSuccess(''); setConflict(false); setDrafts({});
     // A reload means the file may have changed: an open accounts form would save over it, so it closes, and the list refreshes.
-    setSetup(undefined); setDirChecks({}); send({ t: 'claudeAccounts' });
+    setSetup(undefined); setDirChecks({}); setProviderRows(undefined); send({ t: 'claudeAccounts' });
     request(scope, scope === 'project' ? nodeId : undefined, undefined, controller.signal).then(setSnapshot).catch((err) => { if (!controller.signal.aborted) setError(err.message); }).finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
   }, [scope, nodeId, reload]);
@@ -234,6 +238,75 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
       </div>
     </div>;
   }
+  async function saveProviders(rows: ProviderRow[]) {
+    if (!snapshot || busy) return;
+    setBusy(true); setError(''); setSuccess('');
+    try {
+      const claudeProviders = rows.map((r) => ({ name: r.name.trim(), baseUrl: r.baseUrl.trim(), ...(r.model.trim() ? { model: r.model.trim() } : {}), ...(r.contextWindow.trim() ? { contextWindow: Number(r.contextWindow) } : {}) }));
+      setSnapshot(await request('home', undefined, { scope: 'home', revision: snapshot.revision, claudeProviders }));
+      setProviderRows(undefined); setSuccess('Local models saved. Nodes use them from their next launch.'); setConflict(false);
+    } catch (err) {
+      const conflict = !!(err as { conflict?: boolean }).conflict;
+      setError((err as Error).message); setConflict(conflict);
+      if (conflict) setProviderRows(undefined);
+    } finally { setBusy(false); }
+  }
+  /** Local model servers (claude.providers), home scope only: a summary with an Edit button, or the form. */
+  function renderProviders() {
+    if (!snapshot) return null;
+    const configured = snapshot.claudeProviders ?? [];
+    if (snapshot.claudeProvidersError) return <p className="settings-account-note" role="alert">{snapshot.claudeProvidersError}. Fix it in {snapshot.path}.</p>;
+    if (!providerRows) return <>
+      {configured.length ? <ul className="settings-providers">{configured.map((p) => {
+        const d = p.discovered, server = d?.models?.find((m) => m.id === p.model)?.contextWindow, window = p.model ? providerWindow(p, p.model, server) : undefined;
+        return <li key={p.name}><strong>{p.name}</strong> <code className="mono">{p.baseUrl}</code>{' · '}{p.model ? `default ${p.model}` : 'no default model'}{window ? ` · ${window.toLocaleString()} tokens${server !== undefined && server !== window ? ` (server ${server.toLocaleString()})` : ''}` : ''}
+          <small>{!d ? 'Models not checked yet.' : d.error ? `Could not list models: ${d.error}` : `Serves ${d.models?.map((m) => m.id).join(', ') || 'no models'}.`}</small></li>;
+      })}</ul> : <p className="settings-account-note">Run Claude nodes on a local model server that speaks the Anthropic Messages API, such as oMLX. A node uses one when its model is the server’s name, or name/model.</p>}
+      <div className="settings-detail"><button type="button" className="btn" disabled={busy} onClick={() => setProviderRows(configured.length ? configured.map((p) => ({ key: ++rowKeys, name: p.name, baseUrl: p.baseUrl, model: p.model ?? '', contextWindow: p.contextWindow === undefined ? '' : String(p.contextWindow) })) : [{ key: ++rowKeys, name: '', baseUrl: 'http://127.0.0.1:8000', model: '', contextWindow: '' }])}>{configured.length ? 'Edit local models' : 'Add a local model server'}</button></div>
+    </>;
+    const rows = providerRows, row = (i: number, patch: Partial<ProviderRow>) => setProviderRows((rs) => rs?.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+    const errors: Record<string, string> = {};
+    rows.forEach((r, i) => {
+      const name = r.name.trim();
+      if (!CLAUDE_ACCOUNT_NAME.test(name)) errors[`${i}-name`] = `Use ${CLAUDE_ACCOUNT_NAME_RULE.replace(/^a name is /, '')}.`;
+      else if (isReservedProviderName(name)) errors[`${i}-name`] = `Choose a name that is not a Claude model alias (${CLAUDE_MODEL_ALIASES.join(', ')}) and does not start with claude-.`;
+      else if (rows.slice(0, i).some((o) => o.name.trim().toLowerCase() === name.toLowerCase())) errors[`${i}-name`] = 'Another server has this name.';
+      let url: URL | undefined;
+      try { url = new URL(r.baseUrl.trim()); } catch { /* reported below */ }
+      if (!url || !['http:', 'https:'].includes(url.protocol)) errors[`${i}-url`] = 'Enter an http:// or https:// URL.';
+      const w = r.contextWindow.trim();
+      if (w && !(Number.isInteger(Number(w)) && Number(w) > 0)) errors[`${i}-window`] = 'Enter a whole number of tokens, or leave it empty.';
+    });
+    const note = (key: string) => errors[key] && <p className="settings-account-note settings-error" id={`provider-${key}-error`}>{errors[key]}</p>;
+    const described = (key: string) => (errors[key] ? { 'aria-invalid': true, 'aria-describedby': `provider-${key}-error` } : {});
+    return <div className="settings-account-setup">
+      <p className="settings-account-note">Servers without an API key only. The default model is what a node whose model is the server’s name uses; the context window applies to that default model; without one, a model gets the window the server reports, at most {PROVIDER_DEFAULT_WINDOW.toLocaleString()} tokens.</p>
+      {rows.map((r, i) => {
+        const models = configured.find((p) => p.baseUrl === r.baseUrl.trim())?.discovered?.models ?? [];
+        return <fieldset className="settings-account-row" key={r.key}>
+          <legend>{r.name.trim() || `Server ${i + 1}`}</legend>
+          <label htmlFor={`provider-${i}-name`}>Name</label>
+          <input id={`provider-${i}-name`} value={r.name} disabled={busy} placeholder="omlx" {...described(`${i}-name`)} onChange={(e) => row(i, { name: e.target.value })} />
+          {note(`${i}-name`)}
+          <label htmlFor={`provider-${i}-url`}>Base URL</label>
+          <input id={`provider-${i}-url`} value={r.baseUrl} disabled={busy} {...described(`${i}-url`)} onChange={(e) => row(i, { baseUrl: e.target.value })} />
+          {note(`${i}-url`)}
+          <label htmlFor={`provider-${i}-model`}>Default model</label>
+          <input id={`provider-${i}-model`} value={r.model} disabled={busy} list={`provider-${i}-models`} onChange={(e) => row(i, { model: e.target.value })} />
+          <datalist id={`provider-${i}-models`}>{models.map((m) => <option key={m.id} value={m.id} />)}</datalist>
+          <label htmlFor={`provider-${i}-window`}>Context window for the default model (optional)</label>
+          <input id={`provider-${i}-window`} type="number" min={1} step={1} placeholder={String(PROVIDER_DEFAULT_WINDOW)} value={r.contextWindow} disabled={busy} {...described(`${i}-window`)} onChange={(e) => row(i, { contextWindow: e.target.value })} />
+          {note(`${i}-window`)}
+          <button type="button" className="settings-reset" disabled={busy} aria-label={`Remove ${r.name.trim() || `server ${i + 1}`}`} onClick={() => setProviderRows((rs) => rs?.filter((_, j) => j !== i))}>Remove</button>
+        </fieldset>;
+      })}
+      <div className="settings-detail">
+        <button type="button" className="btn" disabled={busy} onClick={() => setProviderRows((rs) => [...(rs ?? []), { key: ++rowKeys, name: '', baseUrl: '', model: '', contextWindow: '' }])}>Add another server</button>
+        <button type="button" className="btn" disabled={busy} onClick={() => setProviderRows(undefined)}>Cancel</button>
+        <button type="button" className="btn primary" disabled={busy || Object.keys(errors).length > 0} onClick={() => void saveProviders(rows)}>Save local models</button>
+      </div>
+    </div>;
+  }
   // The account options come from the configured accounts, so this field has its own control.
   function renderAccount(field: Field) {
     if (!snapshot) return null;
@@ -302,7 +375,8 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
     const value = !explicit && !drafted && !previewUnavailable ? inputValue(entry?.value, field) : raw;
     const defaultSuffix = !explicit && !previewUnavailable ? ' (default)' : '';
     const showDetail = previewUnavailable || explicit || drafted;
-    const props = { id, disabled: busy || needsCommand, value, placeholder: previewUnavailable ? 'Preview available after save' : key === 'gate.command' ? 'No completion check configured' : undefined, 'aria-describedby': `${id}-help`, onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => edit(key, e.target.value) };
+    const modelWarning = isClaudeModelField(key) && !previewUnavailable ? claudeModelWarning(snapshot, value) : undefined;
+    const props = { id, disabled: busy || needsCommand, value, placeholder: previewUnavailable ? 'Preview available after save' : key === 'gate.command' ? 'No completion check configured' : undefined, 'aria-describedby': modelWarning ? `${id}-help ${id}-model` : `${id}-help`, onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => edit(key, e.target.value) };
     return <div className={`settings-field${key === 'gate.command' ? ' settings-command-field' : ''}`} key={key}>
       <div className="settings-label"><label id={`${id}-label`} htmlFor={id}>{key.startsWith('profiles.') ? key.endsWith('.model') ? 'Model' : 'Effort' : label}</label>
         <p id={`${id}-help`}>{needsCommand ? 'Configure a check command to enable this setting.' : field.help ?? field.description}</p>
@@ -313,7 +387,8 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
           {!value && <option value="">{previewUnavailable ? 'Preview available after save' : `Harness default / unset${defaultSuffix}`}</option>}
           {value && !field.options.includes(value) && <option value={value}>{value}{defaultSuffix || ' (current)'}</option>}
           {field.options.map((option) => <option key={option} value={option}>{optionLabel(key, option)}{option === value ? defaultSuffix : ''}</option>)}
-        </Select> : field.type === 'lines' ? <textarea {...props} rows={3} /> : <input {...props} list={key.startsWith('profiles.claude.') && key.endsWith('.model') ? 'settings-claude-models' : undefined} type={field.type === 'number' ? 'number' : 'text'} min={field.min} step={field.integer ? 1 : 'any'} />}
+        </Select> : field.type === 'lines' ? <textarea {...props} rows={3} /> : <input {...props} list={isClaudeModelField(key) ? 'settings-claude-models' : undefined} type={field.type === 'number' ? 'number' : 'text'} min={field.min} step={field.integer ? 1 : 'any'} />}
+        {modelWarning && <p className="settings-account-note" id={`${id}-model`} role="note">{modelWarning}</p>}
         {showDetail && <div className="settings-detail">
           {previewUnavailable && <span>Preview unavailable until legacy role changes are saved.</span>}
           {explicit && <span>Custom setting</span>}
@@ -365,13 +440,14 @@ export function SettingsPanel({ nodeId, onClose }: { nodeId?: string; onClose: (
         })}</ul>
       </section>}
       {snapshot && <form id="settings-form" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-        <datalist id="settings-claude-models">{['opus', 'sonnet', 'haiku'].map((model) => <option key={model} value={model} />)}</datalist>
+        <datalist id="settings-claude-models">{claudeModelOptions(snapshot).map((m) => <option key={m.value} value={m.value} label={m.label} />)}</datalist>
         {category !== 'CLI diagnostics' && <section className="settings-section" aria-labelledby="settings-category-title">
           <div className="settings-page-heading"><h1 id="settings-category-title">{active.title}{harnessTitles.includes(active.title) ? ' task profiles' : ''}</h1>
           {active.help && <p>{active.help}</p>}</div>
           {harnessTitles.includes(active.title) ? <>
             {PROFILES.filter((profile) => visibleFields.some((field) => field.key.includes(`.${profile}.`))).map((profile) => <fieldset className="settings-profile" key={profile}><legend>{profile.charAt(0).toUpperCase() + profile.slice(1)}</legend>{visibleFields.filter((field) => field.key.includes(`.${profile}.`)).map(renderField)}</fieldset>)}
             {visibleFields.some((field) => !field.key.startsWith('profiles.')) && <section className="settings-subsection"><h2>{active.title} nodes</h2>{visibleFields.filter((field) => !field.key.startsWith('profiles.')).map(renderField)}</section>}
+            {active.title === 'Claude' && scope === 'home' && !search.trim() && <section className="settings-subsection" aria-labelledby="settings-providers-title"><h2 id="settings-providers-title">Local models</h2>{renderProviders()}</section>}
           </> : active.title === 'Approvals & checks' ? <>
             {visibleFields.some((field) => field.key.startsWith('approvals.')) && <section className="settings-subsection"><h2>Approvals</h2>{visibleFields.filter((field) => field.key.startsWith('approvals.')).map(renderField)}</section>}
             {visibleFields.some((field) => field.key.startsWith('gate.')) && <section className="settings-subsection"><h2>Completion checks</h2><p>Require a command to pass before a worker reports success.</p>{visibleFields.filter((field) => field.key.startsWith('gate.')).map(renderField)}</section>}
