@@ -1,4 +1,5 @@
-import { closeSync, openSync, readSync, fstatSync } from 'node:fs';
+import { constants } from 'node:fs';
+import { open } from 'node:fs/promises';
 import type { NodeLimit, RateLimit } from '../shared/protocol.js';
 import type { HookEvent } from './status.js';
 import { logError } from './util.js';
@@ -19,6 +20,8 @@ export const UNKNOWN_RESET_MS = 30 * 60_000;
 /** Throttled turns: continue after 1, 2, 4 and 8 minutes, then give up. */
 export const THROTTLE_BACKOFF_MS = [1, 2, 4, 8].map((m) => m * 60_000);
 const TRANSCRIPT_TAIL = 256 * 1024;
+/** setTimeout's largest delay (about 24.8 days); a later resume is re-armed in steps. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 
@@ -29,17 +32,22 @@ export function classifyStopFailure(event: HookEvent): NodeLimit['kind'] | undef
   return undefined;
 }
 
-/** The reset of the last usage-limit error in a Claude transcript, in ms; undefined when its tail holds none. */
-export function resetFromTranscript(path: string | undefined): number | undefined {
+/**
+ * The reset of the last usage-limit error in a Claude transcript, in ms; undefined when its tail holds none. The path can
+ * come from a hook payload, so it is opened non-blocking (a FIFO must not wait for a writer) and read only if a regular file.
+ */
+export async function resetFromTranscript(path: string | undefined): Promise<number | undefined> {
   if (!path) return undefined;
   let text: string;
   try {
-    const fd = openSync(path, 'r');
+    const fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
-      const size = fstatSync(fd).size, len = Math.min(size, TRANSCRIPT_TAIL), buf = Buffer.alloc(len);
-      readSync(fd, buf, 0, len, size - len);
+      const st = await fh.stat();
+      if (!st.isFile()) return undefined;
+      const len = Math.min(st.size, TRANSCRIPT_TAIL), buf = Buffer.alloc(len);
+      await fh.read(buf, 0, len, st.size - len);
       text = buf.toString('utf8');
-    } finally { closeSync(fd); }
+    } finally { await fh.close(); }
   } catch { return undefined; }
   for (const line of text.split('\n').reverse()) {
     if (!line.includes('"isApiErrorMessage":true')) continue;
@@ -114,7 +122,7 @@ export interface LimitHost {
   readings(id: string): readonly RateLimit[];
   autoResume(id: string): boolean;
   /** Queue the text to the node through its inbox. */
-  send(id: string, text: string, label: string): Promise<unknown>;
+  send(id: string, text: string, label: string): Promise<{ outcome: string }>;
 }
 
 /** Schedules the continue message for nodes stopped on a limit. The due time lives on the node record, so arm() after a restart. */
@@ -128,16 +136,27 @@ export class LimitResumer {
     if (name === 'StopFailure') {
       const kind = classifyStopFailure(event);
       if (!kind) return this.clear(id);
-      const resetsAt = kind !== 'usage' ? undefined
-        : resetFromTranscript(str(event.transcript_path) ?? this.host.transcriptPath(id)) ?? resetFromText(str(event.last_assistant_message), now) ?? resetFromReadings(this.host.readings(id), now);
-      this.host.setLimit(id, nextLimit(prev, kind, now, resetsAt, this.host.autoResume(id)));
+      // Recorded at once from what is at hand, so the event that ends the turn already carries it; the transcript's exact
+      // reset, read off the event loop, then corrects it.
+      const autoResume = this.host.autoResume(id);
+      const resetsAt = kind !== 'usage' ? undefined : resetFromText(str(event.last_assistant_message), now) ?? resetFromReadings(this.host.readings(id), now);
+      const limit = nextLimit(prev, kind, now, resetsAt, autoResume);
+      this.host.setLimit(id, limit);
       this.arm(id, now);
+      if (kind === 'usage') this.refine(id, limit, str(event.transcript_path) ?? this.host.transcriptPath(id), prev, now, autoResume).catch(logError);
     } else if (name === 'Stop') this.clear(id);
     else if (name === 'UserPromptSubmit' && prev?.resumeAt !== undefined) { // a turn started: Claude's own continue, a message, or ours
       this.cancel(id);
       const { resumeAt: _, ...rest } = prev;
       this.host.setLimit(id, rest);
     }
+  }
+
+  private async refine(id: string, limit: NodeLimit, path: string | undefined, prev: NodeLimit | undefined, now: number, autoResume: boolean): Promise<void> {
+    const exact = await resetFromTranscript(path);
+    if (exact === undefined || exact === limit.resetsAt || this.host.limit(id) !== limit) return; // none, the same, or superseded meanwhile
+    this.host.setLimit(id, nextLimit(prev, 'usage', now, exact, autoResume));
+    this.arm(id);
   }
 
   /** The human typed into the node: they have taken over. */
@@ -150,7 +169,11 @@ export class LimitResumer {
     this.cancel(id);
     const at = this.host.limit(id)?.resumeAt;
     if (at === undefined) return;
-    const t = setTimeout(() => { this.timers.delete(id); this.fire(id).catch(logError); }, Math.max(0, at - now));
+    const t = setTimeout(() => {
+      this.timers.delete(id);
+      if (Date.now() < at) this.arm(id); // past setTimeout's range: another step
+      else this.fire(id).catch(logError);
+    }, Math.min(MAX_TIMER_MS, Math.max(0, at - now)));
     t.unref();
     this.timers.set(id, t);
   }
@@ -163,7 +186,12 @@ export class LimitResumer {
     if (l?.resumeAt === undefined || !this.host.idle(id)) return; // not live (resumed later by hand) or already working
     this.host.setLimit(id, { ...l, resumes: l.resumes + 1 });
     const label = l.kind === 'usage' ? 'tiller (usage limit reset)' : `tiller (API throttled; retry ${l.resumes + 1} of ${THROTTLE_BACKOFF_MS.length})`;
-    await this.host.send(id, resumeText(l), label);
+    const r = await this.host.send(id, resumeText(l), label).catch((err) => { logError(err); return undefined; });
+    // Not sent: drop resumeAt, so the row says automatic resume stopped and the parent hears of it.
+    if (r?.outcome !== 'delivered' && r?.outcome !== 'queued' && this.host.limit(id)) {
+      const { resumeAt: _, ...rest } = this.host.limit(id)!;
+      this.host.setLimit(id, { ...rest, gaveUp: true });
+    }
   }
 
   private cancel(id: string): void {

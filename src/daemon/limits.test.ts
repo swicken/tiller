@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,13 +32,22 @@ describe('reset time', () => {
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'tl-limits-')); });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('reads the last usage-limit entry of the transcript', () => {
+  it('reads the last usage-limit entry of the transcript', async () => {
     const path = join(dir, 't.jsonl');
     writeFileSync(path, [JSON.stringify({ type: 'user' }), usageLine, JSON.stringify({ type: 'queue-operation' }), ''].join('\n'));
-    expect(resetFromTranscript(path)).toBe(1796929200_000);
-    expect(resetFromTranscript(join(dir, 'missing.jsonl'))).toBeUndefined();
+    expect(await resetFromTranscript(path)).toBe(1796929200_000);
+    expect(await resetFromTranscript(join(dir, 'missing.jsonl'))).toBeUndefined();
+    expect(await resetFromTranscript(dir)).toBeUndefined();
     writeFileSync(path, JSON.stringify({ type: 'user' }));
-    expect(resetFromTranscript(path)).toBeUndefined();
+    expect(await resetFromTranscript(path)).toBeUndefined();
+  });
+
+  it('does not wait on a FIFO given as the transcript path', async () => {
+    const fifo = join(dir, 'fifo');
+    execFileSync('mkfifo', [fifo]);
+    const started = Date.now();
+    expect(await resetFromTranscript(fifo)).toBeUndefined(); // a blocking open would wait for a writer forever
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it('parses the reset from the message in local time, rolling a past time to the next day', () => {
@@ -89,25 +99,29 @@ describe('LimitResumer', () => {
   let dir = '', transcript = '';
   /** One node's state as the manager would hold it; `records` stands in for state.json. */
   const records = new Map<string, NodeLimit | undefined>();
-  let idle = true, autoResume = true;
+  let idle = true, autoResume = true, outcome = 'queued';
   const sent: { id: string; text: string; label: string }[] = [];
   const host: LimitHost = {
     limit: (id) => records.get(id), setLimit: (id, l) => { records.set(id, l); }, idle: () => idle,
     transcriptPath: () => transcript, readings: () => [], autoResume: () => autoResume,
-    send: async (id, text, label) => { sent.push({ id, text, label }); },
+    send: async (id, text, label) => { sent.push({ id, text, label }); return { outcome }; },
   };
+  /** Let the transcript read (real file I/O, real setImmediate) finish. */
+  const settle = async (done: () => boolean) => { for (let i = 0; i < 200 && !done(); i++) await new Promise((r) => setImmediate(r)); };
   beforeEach(() => {
-    vi.useFakeTimers({ now: NOW });
+    vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     dir = mkdtempSync(join(tmpdir(), 'tl-limits-'));
     transcript = join(dir, 't.jsonl');
     writeFileSync(transcript, `${usageLine}\n`);
-    records.clear(); sent.length = 0; idle = true; autoResume = true;
+    records.clear(); sent.length = 0; idle = true; autoResume = true; outcome = 'queued';
   });
   afterEach(() => { vi.useRealTimers(); rmSync(dir, { recursive: true, force: true }); });
 
   it('sends one continue message 3 minutes after the usage limit resets', async () => {
     const r = new LimitResumer(host);
-    r.onHook('a', usageEvent, NOW);
+    r.onHook('a', { ...usageEvent, last_assistant_message: "You've hit your 5-hour limit" }, NOW); // only the transcript has the time
+    expect(records.get('a')).toEqual({ kind: 'usage', resumes: 0, resumeAt: NOW + 30 * MIN }); // unknown until the read lands
+    await settle(() => records.get('a')?.resetsAt !== undefined);
     expect(records.get('a')).toEqual({ kind: 'usage', resumes: 0, resetsAt: RESET, resumeAt: RESET + 3 * MIN });
     await vi.advanceTimersByTimeAsync(RESET + 3 * MIN - NOW - 1);
     expect(sent).toEqual([]);
@@ -122,6 +136,7 @@ describe('LimitResumer', () => {
 
   it('survives a restart: a new resumer armed from the record fires at the same time, or at once when it is past', async () => {
     new LimitResumer(host).onHook('a', usageEvent, NOW); // the old daemon's timer dies with it
+    await settle(() => records.get('a')?.resetsAt === RESET);
     vi.clearAllTimers();
     const r = new LimitResumer(host);
     r.arm('a');
@@ -141,11 +156,32 @@ describe('LimitResumer', () => {
     r.onHumanInput('typed');
     r.onHook('closed', usageEvent, NOW);
     r.forget('closed');
+    records.delete('closed'); // the manager drops the record with the node
+    await settle(() => false);
     await vi.advanceTimersByTimeAsync(24 * 60 * MIN);
     expect(sent).toEqual([]);
     expect(records.get('turn')).toMatchObject({ kind: 'usage', resumes: 0 });
     expect(records.get('turn')!.resumeAt).toBeUndefined();
     expect(records.get('typed')).toBeUndefined();
+  });
+
+  it('waits out a resume beyond setTimeout\'s range in steps instead of firing at once', async () => {
+    const r = new LimitResumer(host);
+    records.set('a', { kind: 'usage', resumes: 0, resetsAt: NOW + 40 * 24 * 60 * MIN, resumeAt: NOW + 40 * 24 * 60 * MIN });
+    r.arm('a');
+    await vi.advanceTimersByTimeAsync(39 * 24 * 60 * MIN);
+    expect(sent).toEqual([]);
+    await vi.advanceTimersByTimeAsync(24 * 60 * MIN);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('marks the resume given up when the message cannot be sent, so the parent hears of it', async () => {
+    outcome = 'gone';
+    const r = new LimitResumer(host);
+    records.set('a', { kind: 'throttle', resumes: 0, resumeAt: NOW + MIN });
+    r.arm('a');
+    await vi.advanceTimersByTimeAsync(MIN);
+    expect(records.get('a')).toEqual({ kind: 'throttle', resumes: 1, gaveUp: true });
   });
 
   it('does not send to a node that is not idle when the time comes', async () => {
@@ -179,6 +215,7 @@ describe('LimitResumer', () => {
     autoResume = false;
     const r = new LimitResumer(host);
     r.onHook('a', usageEvent, NOW);
+    await settle(() => records.get('a')?.resetsAt === RESET);
     expect(records.get('a')).toEqual({ kind: 'usage', resumes: 0, resetsAt: RESET });
     r.onHook('a', { hook_event_name: 'StopFailure', error: 'invalid_request' }, NOW);
     expect(records.get('a')).toBeUndefined();

@@ -768,7 +768,8 @@ export class NodeManager extends EventEmitter {
       this.registry.update(id, { kind: 'agent', harness, sessionId, transcriptPath: undefined,
         previousSessions: sessionChain(rec), sessionHistory,
         credentialGeneration: randomUUID(), model: defaults.model, effort: defaults.effort, explicit: [], permissionMode: undefined, preset: undefined,
-        forkSession: undefined, lastCost: undefined });
+        forkSession: undefined, lastCost: undefined, limit: undefined });
+      this.limits.forget(id);
       clearTimeout(rt.interruptTimer);
       rt.lastHookAt = rt.turnStart = rt.lastCostEvent = undefined;
       rt.starting = false;

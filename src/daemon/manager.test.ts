@@ -929,7 +929,8 @@ describe('restart drain and the cut-off message', () => {
     const reset = Date.now() + 60 * 60_000;
     writeFileSync(m.registry.get(id)!.transcriptPath!, `${JSON.stringify({ isApiErrorMessage: true, error: 'rate_limit', quotaLimits: { resetsAt: reset / 1000 } })}\n`);
     m.applyHook(id, { hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: "You've hit your 5-hour limit · resets 2pm (America/Toronto)" });
-    expect(m.view(id)).toMatchObject({ limit: { kind: 'usage', resumes: 0, resetsAt: reset, resumeAt: reset + 3 * 60_000 }, status: { state: 'done', errored: true } });
+    await expect.poll(() => m.view(id)!.limit).toEqual({ kind: 'usage', resumes: 0, resetsAt: reset, resumeAt: reset + 3 * 60_000 }); // from the transcript
+    expect(m.view(id)!.status).toMatchObject({ state: 'done', errored: true });
     expect(m.view(id)!.status.activity).toMatch(/^usage limit, resets \d\d:\d\d; resumes \d\d:\d\d$/);
     m.registry.update(id, { limit: { ...m.registry.get(id)!.limit!, resumeAt: Date.now() - 1 } }); // as if the reset passed while the daemon was down
     await restart();
