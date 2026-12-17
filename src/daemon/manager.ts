@@ -10,6 +10,7 @@ import { AgoraMonitor, ITEM_ERROR, UNAVAILABLE, validItem, type AgoraNodeRef, ty
 import { launchDir, socketDir, tillerCommand } from './agora-launcher.js';
 import { loadConfig, type Config } from './config.js';
 import { UsageRegistry } from './usage.js';
+import { limitActivity, LimitResumer } from './limits.js';
 import { accountForProject, claudeConfigDir, claudeHomeOf, claudeHomes } from './claude-accounts.js';
 import { homeDir } from './home.js';
 import { ensurePresets, loadPreset, type Preset } from './presets.js';
@@ -212,6 +213,16 @@ export class NodeManager extends EventEmitter {
   usage?: Usage;
   /** The newest Claude report per Tiller account ('' for nodes without one), so an agent sees its own account's. */
   readonly usageByAccount = new Map<string, Usage>();
+  /** Resumes Claude nodes whose turn stopped on a usage limit or an API throttle. */
+  readonly limits = new LimitResumer({
+    limit: (id) => this.registry.get(id)?.limit,
+    setLimit: (id, limit) => { if (this.registry.get(id)) { this.registry.update(id, { limit }); this.emitNode(id); } },
+    idle: (id) => { const s = this.runtimes.get(id)?.status; return !!s && !s.exited && !active(s); },
+    transcriptPath: (id) => this.registry.get(id)?.transcriptPath,
+    readings: (id) => this.usageByAccount.get(this.registry.get(id)?.account ?? '')?.rateLimits ?? [],
+    autoResume: (id) => { const rec = this.registry.get(id); return loadConfig(rec ? this.projectDir(rec) : null, this.home).limits.autoResume; },
+    send: (id, text, fromLabel) => deliver(this, DAEMON, id, text, { fromLabel, replyTo: null, inbox: true }),
+  });
   readonly usageRegistry: UsageRegistry;
   /** Agora, the team bus: its state and each node's session on it. index.ts starts it; the server tells it about viewers. */
   readonly agora: AgoraMonitor;
@@ -296,7 +307,7 @@ export class NodeManager extends EventEmitter {
     this.sweepTimer = setInterval(() => this.sweepStale(), SWEEP_MS);
     this.sweepTimer.unref();
     this.on('node', () => scheduleSoon(this));
-    this.on('removed', (id: string) => { this.repoAccounts.delete(id); this.shells.kill(id); scheduleSoon(this); });
+    this.on('removed', (id: string) => { this.limits.forget(id); this.repoAccounts.delete(id); this.shells.kill(id); scheduleSoon(this); });
   }
 
   // ---- tokens ----
@@ -322,7 +333,8 @@ export class NodeManager extends EventEmitter {
     const claudeRoot = !rec.parentId && isAgentKind(rec.kind) && harnessFor(rec) === 'claude';
     if (claudeRoot && !this.repoAccounts.has(id)) this.repoAccounts.set(id, this.repoAccountOf(rec));
     const repoAccount = claudeRoot ? this.repoAccounts.get(id) : undefined;
-    const shown = rt.busy === 'changing harness' ? { ...s, activity: rt.stoppingAfterFailedChange ? 'waiting for old process exit; harness unchanged' : 'changing harness' } : gate?.state === 'running' ? { ...s, activity: `gate: ${gate.command}` } : s;
+    const limited = rec.limit && !active(s) ? { ...s, activity: limitActivity(rec.limit, Date.now()) } : s;
+    const shown = rt.busy === 'changing harness' ? { ...s, activity: rt.stoppingAfterFailedChange ? 'waiting for old process exit; harness unchanged' : 'changing harness' } : gate?.state === 'running' ? { ...s, activity: `gate: ${gate.command}` } : limited;
     return { ...rec, status: git ? { ...shown, git } : shown, unread: !!rt.unread, ...(outcome ? { outcome } : {}), ...(gate ? { gate: gate.state } : {}), ...(rt.busy === 'changing harness' ? { changingHarness: true } : {}), ...(repoAccount !== undefined ? { repoAccount } : {}), ...(rt.suggestion ? { suggestion: rt.suggestion } : {}), ...(this.shells.ready(id) ? { shellReady: true as const } : {}), ...(agora ? { agora } : {}) };
   }
 
@@ -1014,6 +1026,7 @@ export class NodeManager extends EventEmitter {
     if (next.permissionMode && next.permissionMode !== rec.permissionMode) {
       this.registry.update(nodeId, { permissionMode: next.permissionMode });
     }
+    this.limits.onHook(nodeId, event, now); // first, so the 'node' event that ends the turn already carries the limit
     this.setStatus(nodeId, next);
     const e = event.hook_event_name;
     if (e === 'Stop' || e === 'StopFailure') refreshGit(this, nodeId).catch(logError);
@@ -1107,6 +1120,7 @@ export class NodeManager extends EventEmitter {
       summary = `resumed ${resumed}, skipped ${skipped.length}${skipped.length ? `: ${skipped.join(', ')}` : ''}${cutOff.length ? `; told ${count(cutOff.length, 'node')} their turn was cut off` : ''}`;
     }
     this.pendingResume = new Set();
+    for (const n of this.registry.list()) if (n.limit?.resumeAt !== undefined) this.limits.arm(n.id); // due ones fire now, behind the cut-off message
     this.liveChanged();
     for (const rt of this.runtimes.values()) rt.restored = undefined; // re-arm the nodes the record held back
     scheduleSoon(this);

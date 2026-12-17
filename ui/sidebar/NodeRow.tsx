@@ -23,7 +23,8 @@ export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
   const needs = descendants.filter((d) => needsYou(d.status)).length;
   const blocked = s.state === 'blocked' && !s.exited;
   const kind = statusKind(node);
-  const state = kind === 'needs' ? s.state : KIND_LABEL[kind];
+  const limited = !!node.limit && (kind === 'errored' || kind === 'unknown');
+  const state = limited ? (node.limit!.kind === 'usage' ? 'usage limit' : 'throttled') : kind === 'needs' ? s.state : KIND_LABEL[kind];
   const outcome = node.outcome && outcomeLabel(node.outcome);
   // Agora signals show only while the bus is available and this session is on it; the row's own state already says working or idle.
   const member = useStore((st) => (st.agora?.available ? st.agora.member : undefined));
@@ -53,7 +54,7 @@ export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
         </div>
         <div className="row-status">
           <span className={`row-state ${kind}`}>{node.kind === 'terminal' ? `terminal · ${state}` : state}</span>
-          {s.activity && <span className={`row-activity${blocked ? ' warn' : ''}`} title={s.activity}>{s.activity}</span>}
+          {s.activity && <span className={`row-activity${blocked || limited ? ' warn' : ''}`} title={s.activity}>{s.activity}</span>}
         </div>
         {(bus || node.gate || node.outcome || node.repoAccount !== undefined || node.worktree?.missing || s.git?.conflicts || hasChanges(node) || collapsed || (s.stalled && !s.exited)) && <div className="row-signals">
           {node.outcome && <span role="note" className={`count${node.outcome.outcome === 'failed' ? ' bad' : ''}`}

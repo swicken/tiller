@@ -429,6 +429,13 @@ not emitted by that conversion. If explicit `seven_day_opus` / `seven_day_sonnet
 windows arrive, Tiller labels their family pools and filters unrelated families
 from the selected-agent bar. It does not infer exact-model quotas from model names.
 
+Automatic resume after a usage limit or an overloaded API (`limits.autoResume`, see
+[sessions](sessions.md#usage-limits-and-throttling)) covers Claude nodes only, because it relies on
+Claude Code's StopFailure hook and its transcript's reset time. A Codex or Pi turn that ends on a
+limit reports a failed `turn.complete`, so the node shows as errored with no reset time: its parent
+gets the usual single "continue" message and then a notice, and the human resumes it by hand once the
+limit resets. Codex's quota windows still show in the usage panel.
+
 ## Adapter boundary
 
 `src/daemon/harness.ts` defines `HarnessAdapter`: validation, capabilities, launch command,

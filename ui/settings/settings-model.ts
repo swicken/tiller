@@ -18,6 +18,7 @@ const fieldHelp: Record<string, string> = {
   'limits.maxChildren': 'Maximum live children per agent.',
   'limits.stallMinutes': 'Minutes without progress before an agent is considered stalled.',
   'limits.maxMessagesPer10Min': 'Maximum messages one agent can send to one recipient in ten minutes.',
+  'limits.autoResume': 'Tell a Claude agent stopped by a usage limit or an overloaded API to continue once the limit resets, or after a short backoff.',
   'worktrees.isolation': 'Default isolation for Claude workers when spawn options do not specify it.',
   'worktrees.branchPrefix': 'Prefix used when creating worktree branches.',
   'worktrees.mergeStyle': 'Default strategy for merging worktree branches.',
@@ -43,7 +44,7 @@ export const groups: { title: string; homeOnly?: boolean; help?: string; fields:
     field('notifications.treeDoneSummary', 'One completion summary per tree'),
     field('notifications.quietHours', 'Quiet hours', { help: 'Local time HH:MM-HH:MM; can cross midnight. Needs-you and approval banners remain visible without sound.' }),
   ] },
-  { title: 'Limits', help: 'Spawn caps apply to agents; the human is exempt.', fields: ['maxDepth', 'maxChildren', 'stallMinutes', 'maxMessagesPer10Min'].map((key) => field(`limits.${key}`, key)) },
+  { title: 'Limits', help: 'Spawn caps apply to agents; the human is exempt.', fields: [...['maxDepth', 'maxChildren', 'stallMinutes', 'maxMessagesPer10Min'].map((key) => field(`limits.${key}`, key)), field('limits.autoResume', 'Resume after usage limits')] },
   { title: 'Worktrees', help: 'Control repository isolation, branches, and worktree lifecycle commands.', fields: [
     field('worktrees.isolation', 'Default isolation'), field('worktrees.branchPrefix', 'Branch prefix'),
     field('worktrees.taskBranch', 'Task branch', { help: 'Must contain {slug}.' }), field('worktrees.mergeStyle', 'Merge style'),
