@@ -176,7 +176,8 @@ describe('dependency launches, notify_when and the spawn queue (fake claude)', (
     await tick();
     expect(m.view(a)!.status.state).toBe('armed');
     expect(m.view(b)!.status.state).toBe('armed');
-    expect(vi.mocked(loadConfig).mock.calls).toEqual([[null, m.home]]);
+    // The scheduler reads the home config (cwd null); views read each node's project config for its spend caps.
+    expect(vi.mocked(loadConfig).mock.calls.filter(([cwd]) => cwd === null)).toEqual([[null, m.home]]);
   });
 
   it('armed nodes survive a manager restart', async () => {

@@ -6,10 +6,12 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type Profile, harnessFor, isAgentKind, NEEDS_YOU_STATES, type Harness, type ArchivedNode, type Diff, type DigestItem, type Drain, type Transcript, type GitState, type ModEvent, type NodeKind, type NodeRecord, type NodeStatus, type NodeView, type Outcome, type Suggestion, type Effort, type Isolation, type Role, type Usage, type Worktree } from '../shared/protocol.js';
+import { PrMonitor } from './pr-status.js';
 import { AgoraMonitor, ITEM_ERROR, UNAVAILABLE, validItem, type AgoraNodeRef, type Exec } from './agora.js';
 import { launchDir, socketDir, tillerCommand } from './agora-launcher.js';
 import { loadConfig, type Config } from './config.js';
 import { UsageRegistry } from './usage.js';
+import { limitActivity, LimitResumer } from './limits.js';
 import { accountForProject, claudeConfigDir, claudeHomeOf, claudeHomes } from './claude-accounts.js';
 import { homeDir } from './home.js';
 import { ensurePresets, loadPreset, type Preset } from './presets.js';
@@ -25,6 +27,7 @@ import type { CompletionWatches } from './completion-watches.js';
 import { NodeTokens } from './node-tokens.js';
 import { lifecycleRefusal } from './lifecycle-guards.js';
 import { nodeDefaults, resolveSpawn, restartSelection, spawnTarget } from './spawn-policy.js';
+import * as budget from './budget.js';
 
 import { DAEMON, deliver, handoverInbox, holdDeliveries, HUMAN, inScope, saveInboxForRestart, submitting, waitForDeliveries } from './messaging.js';
 import { NodeRegistry } from './nodes.js';
@@ -118,6 +121,8 @@ export interface SpawnRequest {
   account?: string;
   /** An Agora work item key (validated by SPAWN_FIELDS) for a Claude agent node; see claimFirst. */
   item?: string;
+  /** A spend cap in USD for the new node, lowered to its project's limits.nodeCapUsd and its tree's remaining budget (budget.spawnCap). */
+  capUsd?: number;
   /** Started by `tl agora-launch` (human only): recorded as NodeRecord.agoraLaunched, so the node never takes the Agora lead. */
   agoraLaunch?: boolean;
 }
@@ -220,9 +225,21 @@ export class NodeManager extends EventEmitter {
   usage?: Usage;
   /** The newest Claude report per Tiller account ('' for nodes without one), so an agent sees its own account's. */
   readonly usageByAccount = new Map<string, Usage>();
+  /** Resumes Claude nodes whose turn stopped on a usage limit or an API throttle. */
+  readonly limits = new LimitResumer({
+    limit: (id) => this.registry.get(id)?.limit,
+    setLimit: (id, limit) => { if (this.registry.get(id)) { this.registry.update(id, { limit }); this.emitNode(id); } },
+    idle: (id) => { const s = this.runtimes.get(id)?.status; return !!s && !s.exited && !active(s); },
+    transcriptPath: (id) => this.registry.get(id)?.transcriptPath,
+    readings: (id) => this.usageByAccount.get(this.registry.get(id)?.account ?? '')?.rateLimits ?? [],
+    autoResume: (id) => { const rec = this.registry.get(id); return loadConfig(rec ? this.projectDir(rec) : null, this.home).limits.autoResume; },
+    send: (id, text, fromLabel) => deliver(this, DAEMON, id, text, { fromLabel, replyTo: null, inbox: true }),
+  });
   readonly usageRegistry: UsageRegistry;
   /** Agora, the team bus: its state and each node's session on it. index.ts starts it; the server tells it about viewers. */
   readonly agora: AgoraMonitor;
+  /** Pull request and CI status of nodes' branches (pr-status.ts). index.ts starts it. */
+  readonly prs: PrMonitor;
   /** Base URL of the daemon, set by the server once it knows its port. */
   endpoint = '';
   /** Whether any connected UI client has node `id` selected; set by the server. A selected node never turns unread. */
@@ -280,6 +297,12 @@ export class NodeManager extends EventEmitter {
         if (parentId) deliver(this, DAEMON, parentId, text, { fromLabel: `tiller (agora claim for ${id})`, replyTo: null, about: [id] }).catch(logError);
       },
     });
+    this.prs = new PrMonitor({
+      path: this.path,
+      config: () => { const d = loadConfig(null, this.home).daemon; return { enabled: d.prStatus, pollMinutes: d.prPollMinutes }; },
+      nodes: () => this.registry.list().map((n) => (n.worktree ? { id: n.id, dir: n.worktree.repo, branch: n.worktree.branch } : { id: n.id, dir: n.cwd })),
+      onNode: (id) => this.emitNode(id),
+    });
     mkdirSync(join(this.home, 'nodes'), { recursive: true, mode: 0o700 });
     chmodSync(this.home, 0o700); // mkdir's mode does not apply to a directory that already existed
     ensurePresets(this.home);
@@ -304,7 +327,7 @@ export class NodeManager extends EventEmitter {
     this.sweepTimer = setInterval(() => this.sweepStale(), SWEEP_MS);
     this.sweepTimer.unref();
     this.on('node', () => scheduleSoon(this));
-    this.on('removed', (id: string) => { this.repoAccounts.delete(id); this.shells.kill(id); scheduleSoon(this); });
+    this.on('removed', (id: string) => { this.limits.forget(id); this.repoAccounts.delete(id); this.shells.kill(id); scheduleSoon(this); });
   }
 
   // ---- tokens ----
@@ -325,13 +348,14 @@ export class NodeManager extends EventEmitter {
     if (!rec || !rt || !status) return undefined;
     const withModel = status.model || !rec.model ? status : { ...status, model: rec.model };
     const s = withModel.effort || !rec.effort ? withModel : { ...withModel, effort: rec.effort };
-    const { git, outcome, gate } = rt, agora = this.agora.node(id);
+    const { git, outcome, gate } = rt, agora = this.agora.node(id), pr = this.prs.status(id), caps = budget.budgetOf(this, id);
     // The kind checks stay outside the cache: a harness change can turn a Claude node into another.
     const claudeRoot = !rec.parentId && isAgentKind(rec.kind) && harnessFor(rec) === 'claude';
     if (claudeRoot && !this.repoAccounts.has(id)) this.repoAccounts.set(id, this.repoAccountOf(rec));
     const repoAccount = claudeRoot ? this.repoAccounts.get(id) : undefined;
-    const shown = rt.busy === 'changing harness' ? { ...s, activity: rt.stoppingAfterFailedChange ? 'waiting for old process exit; harness unchanged' : 'changing harness' } : gate?.state === 'running' ? { ...s, activity: `gate: ${gate.command}` } : s;
-    return { ...rec, status: git ? { ...shown, git } : shown, unread: !!rt.unread, ...(outcome ? { outcome } : {}), ...(gate ? { gate: gate.state } : {}), ...(rt.busy === 'changing harness' ? { changingHarness: true } : {}), ...(repoAccount !== undefined ? { repoAccount } : {}), ...(rt.suggestion ? { suggestion: rt.suggestion } : {}), ...(this.shells.ready(id) ? { shellReady: true as const } : {}), ...(agora ? { agora } : {}) };
+    const limited = rec.limit && !active(s) ? { ...s, activity: limitActivity(rec.limit, Date.now()) } : s;
+    const shown = rt.busy === 'changing harness' ? { ...s, activity: rt.stoppingAfterFailedChange ? 'waiting for old process exit; harness unchanged' : 'changing harness' } : gate?.state === 'running' ? { ...s, activity: `gate: ${gate.command}` } : limited;
+    return { ...rec, status: git ? { ...shown, git } : shown, unread: !!rt.unread, ...(outcome ? { outcome } : {}), ...(gate ? { gate: gate.state } : {}), ...(rt.busy === 'changing harness' ? { changingHarness: true } : {}), ...(repoAccount !== undefined ? { repoAccount } : {}), ...(rt.suggestion ? { suggestion: rt.suggestion } : {}), ...(this.shells.ready(id) ? { shellReady: true as const } : {}), ...(agora ? { agora } : {}), ...(pr ? { pr } : {}), ...(caps ? { budget: caps } : {}) };
   }
 
   /**
@@ -433,6 +457,8 @@ export class NodeManager extends EventEmitter {
   private checkLimits(req: SpawnRequest, limits: Config['limits']): void {
     if (req.byHuman) return;
     const parentId = req.parentId ?? null;
+    const stopped = parentId === null ? undefined : this.capStop(parentId);
+    if (stopped) throw new Error(`refused: ${parentId} gets no new work because ${stopped}`);
     const { maxDepth, maxChildren } = limits;
     const { maxLiveNodes } = loadConfig(null, this.home).daemon;
     const refuse = (cap: string, value: number, what: string) => {
@@ -495,6 +521,7 @@ export class NodeManager extends EventEmitter {
       ...(adapter && adapter.id !== 'claude' && req.followup?.previousSessions ? { previousSessions: req.followup.previousSessions } : {}),
       ...(req.followup?.sessionHistory ? { sessionHistory: req.followup.sessionHistory, previousSessions: req.followup.previousSessions } : {}),
       rootId: parentId ? this.rootIdOf(parentId) : undefined,
+      capUsd: budget.spawnCap(this, req.capUsd, dir, parentId),
       prompt: req.prompt, forkOf: req.fork, forkSession: from?.sessionId, followupOf: req.followup?.id,
       // A follow-up's resumed session keeps counting its cost from where the archived node's last measure left it.
       lastCost: req.followup?.lastCost?.sessionId === req.followup?.sessionId ? req.followup?.lastCost : undefined,
@@ -764,7 +791,8 @@ export class NodeManager extends EventEmitter {
       this.registry.update(id, { kind: 'agent', harness, sessionId, transcriptPath: undefined,
         previousSessions: sessionChain(rec), sessionHistory,
         credentialGeneration: randomUUID(), model: defaults.model, effort: defaults.effort, explicit: [], permissionMode: undefined, preset: undefined,
-        forkSession: undefined, lastCost: undefined, statusLine: undefined });
+        forkSession: undefined, lastCost: undefined, limit: undefined, statusLine: undefined });
+      this.limits.forget(id);
       clearTimeout(rt.interruptTimer);
       rt.lastHookAt = rt.turnStart = rt.lastCostEvent = undefined;
       rt.starting = false;
@@ -817,9 +845,11 @@ export class NodeManager extends EventEmitter {
     // Only a close lets the item go: restart and handoff keep the node, and so its claim.
     if (rec?.agoraItem) this.agora.release(this.agoraRef(rec)).catch(logError);
     this.agora.releaseLead(id).catch(logError);
+    this.prs.drop(id);
     // Every launch sets lastActiveAt; a node that never launched has no conversation (nor a session directory) to keep.
     if (rec && isAgentKind(rec.kind) && rec.lastActiveAt !== undefined) archiveNode(this.sessionDirOf(id), archivedOf(rec, rt?.status, rt?.outcome, this.rootIdOf(id), fate));
     if (rec?.parentId === null) markClosed(this.home, id);
+    budget.keepClosedSpend(this, id);
     this.discard(id);
     this.emit('removed', id);
   }
@@ -1034,9 +1064,10 @@ export class NodeManager extends EventEmitter {
     if (next.permissionMode && next.permissionMode !== rec.permissionMode) {
       this.registry.update(nodeId, { permissionMode: next.permissionMode });
     }
+    this.limits.onHook(nodeId, event, now); // first, so the 'node' event that ends the turn already carries the limit
     this.setStatus(nodeId, next);
     const e = event.hook_event_name;
-    if (e === 'Stop' || e === 'StopFailure') refreshGit(this, nodeId).catch(logError);
+    if (e === 'Stop' || e === 'StopFailure') { refreshGit(this, nodeId).catch(logError); this.prs.turnEnded(nodeId); }
     else if (e === 'PostToolUse' && GIT_EDIT_TOOLS.includes(String(event.tool_name)) && rec.worktree) refreshGitSoon(this, nodeId);
   }
 
@@ -1128,6 +1159,7 @@ export class NodeManager extends EventEmitter {
       summary = `resumed ${resumed}, skipped ${skipped.length}${skipped.length ? `: ${skipped.join(', ')}` : ''}${cutOff.length ? `; told ${count(cutOff.length, 'node')} their turn was cut off` : ''}`;
     }
     this.pendingResume = new Set();
+    for (const n of this.registry.list()) if (n.limit?.resumeAt !== undefined) this.limits.arm(n.id); // due ones fire now, behind the cut-off message
     this.liveChanged();
     for (const rt of this.runtimes.values()) rt.restored = undefined; // re-arm the nodes the record held back
     scheduleSoon(this);
@@ -1199,6 +1231,7 @@ export class NodeManager extends EventEmitter {
     if (opts.clearLive) this.registry.setLive([]);
     clearInterval(this.sweepTimer);
     this.agora.stop();
+    this.prs.stop();
     const wait = this.terminateTimeoutMs ?? SHUTDOWN_WAIT_MS;
     const work: Promise<unknown>[] = [];
     for (const rt of this.runtimes.values()) {
@@ -1432,6 +1465,17 @@ export class NodeManager extends EventEmitter {
       lastCost: { sessionId: rec.sessionId, usd },
       ...(incomplete ? { spentIncomplete: true } : {}),
     });
+    budget.checkCaps(this, id);
+  }
+
+  /** Why a spend cap holds new work for the node (messages, spawns, a queued launch), or undefined. */
+  capStop(id: string): string | undefined {
+    return budget.capStop(this, id);
+  }
+
+  /** The human sets the node's spend cap, or with `tree` its tree's; null goes back to the config's. False for no such node. */
+  setCap(id: string, usd: number | null, tree = false): boolean {
+    return budget.setCap(this, id, usd, tree);
   }
 
   private sweepStale(): void {

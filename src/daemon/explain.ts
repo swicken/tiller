@@ -34,6 +34,10 @@ export interface Explanation {
   outcome?: NodeView['outcome'];
   trustWatchSince?: number;
   worktree?: NodeView['worktree'] & { git?: NodeView['status']['git'] };
+  /** Set while its last turn stopped on a usage limit or an API throttle. */
+  limit?: NodeView['limit'];
+  /** Why a spend cap stops it from getting new work. */
+  capStopped?: string;
 }
 
 export function explain(m: NodeManager, id: string, now = Date.now()): Explanation {
@@ -52,6 +56,8 @@ export function explain(m: NodeManager, id: string, now = Date.now()): Explanati
     ...(v.outcome ? { outcome: v.outcome } : {}),
     ...(rt.trustWatchSince ? { trustWatchSince: rt.trustWatchSince } : {}),
     ...(v.worktree ? { worktree: { ...v.worktree, git: s.git } } : {}),
+    ...(v.limit ? { limit: v.limit } : {}),
+    ...(v.budget?.stopped ? { capStopped: v.budget.stopped } : {}),
   };
 }
 
@@ -85,7 +91,9 @@ function messageLines(e: Explanation, now: number): string[] {
   if (!pending.length) out.push('No messages are waiting for it.');
   else {
     const idle = e.state === 'done' && e.doneSource === 'stop' && !e.stale;
-    out.push(`${plural(pending.length, 'message')} ${pending.length === 1 ? 'is' : 'are'} waiting for it${idle ? '' : `; a queued message is delivered once it is idle after a normal turn end, and it is ${e.exited ? 'exited' : e.state} now`}:`);
+    const why = e.capStopped ? '; they are held until the human raises its spend cap'
+      : idle ? '' : `; a queued message is delivered once it is idle after a normal turn end, and it is ${e.exited ? 'exited' : e.state} now`;
+    out.push(`${plural(pending.length, 'message')} ${pending.length === 1 ? 'is' : 'are'} waiting for it${why}:`);
     for (const p of pending) {
       const when = p.enqueuedAt ? ` queued ${ago(now, p.enqueuedAt)}` : '';
       const how = p.via === 'inbox' ? (p.claimed ? ', claimed by its plugin and being submitted' : ', in its plugin\'s inbox') : ', to be pasted at its prompt';
@@ -106,6 +114,14 @@ export function explainText(e: Explanation, now = Date.now()): string {
   const kind = e.kind === 'agent' && e.harness ? `${e.harness} agent` : e.kind === 'claude' ? 'Claude node' : `${e.kind} node`;
   const sections: string[][] = [[`${e.id} "${e.title}" is a ${kind}.`, stateReason(e, now)]];
   if (e.statusLine) sections[0].push(`Its own status line, set ${ago(now, e.statusLine.at)}: ${e.statusLine.text}`);
+
+  if (e.limit) {
+    const l = e.limit;
+    const cause = l.kind === 'usage' ? `Claude's usage limit${l.resetsAt ? `, which resets at ${clock(l.resetsAt)}` : ''}` : 'an API throttle (rate limit or overload)';
+    const next = l.resumeAt ? `the next is due at ${clock(l.resumeAt)}` : l.gaveUp ? 'it has given up resuming' : 'automatic resume is off';
+    sections.push([`Its last turn stopped on ${cause}. The daemon has sent ${plural(l.resumes, 'continue message')} for it; ${next}.`]);
+  }
+  if (e.capStopped) sections.push([`It gets no new work because of its spend cap: ${e.capStopped}. Messages to it are held and its spawns refused until the human raises the cap (tl cap).`]);
 
   if (e.stall) {
     const quiet = fmtAge(e.stall.quietMs), limit = `${e.stall.limitMinutes} minute${e.stall.limitMinutes === 1 ? '' : 's'}`;

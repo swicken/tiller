@@ -8,7 +8,7 @@ Use the behavior references for current contracts and configuration:
 | Configuration keys, defaults and scope | [config.md](config.md) |
 | Harness adapters, launch policy, repository trust, Claude accounts and usage quotas | [harnesses.md](harnesses.md) |
 | Message delivery, steering and receipts | [messaging.md](messaging.md) |
-| Roles, task profiles, presets, outcomes and gates | [agent-roles.md](agent-roles.md) |
+| Roles, task profiles, presets, spawn limits, spend caps, outcomes and gates | [agent-roles.md](agent-roles.md) |
 | Worktree creation, merging and closing | [worktrees.md](worktrees.md) |
 | Session storage, event log, `tl explain`, restart and resume | [sessions.md](sessions.md) |
 | Browser, macOS app and notifications | [frontends.md](frontends.md) |

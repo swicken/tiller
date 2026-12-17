@@ -58,6 +58,8 @@ A send with mode `now` (`tl send --now`) is a steer. If the target is working, i
 
 The daemon accepts one send per sender and target every 10 seconds; a faster one is refused with the time to wait. Separately, a send between two agents is refused as a likely loop when the sender has already sent that target `limits.maxMessagesPer10Min` messages (default 20) in the last 10 minutes, or the same text in the last 10 minutes. The refusal tells the sender to escalate to the human or change approach, and the sender's parent gets one message about it per pair every 10 minutes. The human and the daemon are exempt from the loop guard.
 
+While a spend cap holds a node's work ([spend caps](agent-roles.md#spend-caps)), messages to it from anyone, the human and the daemon included, are queued with the detail "held: …" and wait without expiring; a node whose mod polls sees none of them until the cap is raised. A steer is queued as an ordinary message, so the node's turn in progress finishes.
+
 ## Notices from the daemon
 
 The daemon messages a parent, once per episode, when a child stops in a way that needs a decision: it exited, its turn ended in an error, or it has waited on a question for 15 minutes. An episode ends with the next cleanly finished turn. When a child's turn errors, the daemon first sends the child one message asking it to continue where it left off, and tells the parent only if that message is not delivered or the next turn errors too. A child working with no hook event for `limits.stallMinutes` gets one "no activity" notice to its parent.

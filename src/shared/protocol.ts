@@ -1,5 +1,6 @@
 // Shared contracts between daemon, UI and the agent-facing API. Keep this file small and stable.
 import type { Harness, Profile, Effort } from './harness-policy.js';
+import type { Budget, CapAlert } from './budget.js';
 export { HARNESSES, HARNESS_LABELS, PROFILES, PROFILE_LABELS, EFFORTS, type Harness, type Profile, type Effort } from './harness-policy.js';
 
 /** `agent` is any agent harness; the harness field names which one. `terminal` is a plain login shell. */
@@ -208,6 +209,15 @@ export interface NodeRecord {
   lastCost?: { sessionId?: string; usd: number };
   /** Set by the human (tl mute, the row's mute button): the node never sends an OS notification. */
   muted?: boolean;
+  /** The node's spend cap in USD, in place of limits.nodeCapUsd: set by a spawn (never above its tree's remaining budget) or by the human (tl cap). */
+  capUsd?: number;
+  /** On a root: its tree's spend cap in USD, in place of limits.treeCapUsd; set by the human (tl cap --tree). */
+  treeCapUsd?: number;
+  /** On a root: the spend of its tree's closed nodes, so the tree's total keeps it. */
+  closedSpentUsd?: number;
+  closedSpentIncomplete?: boolean;
+  /** The last spend-cap threshold the node's parent (or the human) was told of; on a root, `tree` is its tree's. */
+  capAlert?: { node?: CapAlert; tree?: CapAlert };
   /** Set while the node is armed or queued; cleared when it launches. */
   pending?: Pending;
   /** The first prompt it was spawned with, kept for the archive. Not sent to the UI. */
@@ -222,7 +232,16 @@ export interface NodeRecord {
   followupOf?: string;
   /** What the agent says it is doing now (set_status): one line of printable text, at most STATUS_LINE_MAX characters. Absent when cleared. */
   statusLine?: { text: string; at: number };
+  /** Set while the node's last turn ended on a usage limit or an API throttle; see src/daemon/limits.ts. Persisted so a pending resume survives a restart. */
+  limit?: NodeLimit;
 }
+
+/**
+ * Why a Claude node's turn stopped on an API limit. usage: the plan's usage limit; throttle: a 429 or an overloaded/server
+ * error. resumes: continue messages the daemon has sent in this episode. resumeAt: when the next one is due (ms); absent
+ * when none is (automatic resume off, or it gave up). resetsAt: the usage limit's reset, when known.
+ */
+export interface NodeLimit { kind: 'usage' | 'throttle'; resumes: number; resetsAt?: number; resumeAt?: number; gaveUp?: boolean }
 
 export const STATUS_LINE_MAX = 120;
 
@@ -259,6 +278,30 @@ export interface NodeView extends NodeRecord {
   repoAccount?: string | null;
   /** The node's session on the Agora bus, when Agora is present and the session is on it (see AgoraState). Computed per poll, never persisted. */
   agora?: AgoraNode;
+  /** Spend against the node's cap and its tree's, each present only when that cap is set. `stopped`: why the node gets no new work. */
+  budget?: { node?: Budget; tree?: Budget; stopped?: string };
+  /** The pull request for the node's branch (a worktree's, or the one checked out in its cwd), read with gh. Never persisted. */
+  pr?: PrStatus;
+}
+
+/** One CI check of a pull request; url is its details page (for GitHub Actions, the job). */
+export interface PrCheck { name: string; url?: string }
+/**
+ * The newest pull request whose head is a node's branch, as `gh pr list` reports it. Only branches with an upstream on a
+ * GitHub remote are read (docs/worktrees.md#pull-request-status). checks: the combined CI result, 'none' when it has no
+ * checks; failing names each failed check. review: GitHub's review decision, absent when no review is required.
+ */
+export interface PrStatus {
+  number: number;
+  url: string;
+  title: string;
+  branch: string;
+  state: 'open' | 'draft' | 'merged' | 'closed';
+  checks: 'passing' | 'failing' | 'pending' | 'none';
+  failing?: PrCheck[];
+  review?: 'approved' | 'changes' | 'required';
+  /** When it was read. */
+  at: number;
 }
 
 /** Whether Agora (the team bus) is usable from this machine. Every Agora feature in Tiller is off unless `available` is true: the `agora` CLI is on PATH, its daemon answers, and it is attached to a team. */
@@ -498,7 +541,7 @@ export type ClientMessage =
   | { t: 'input'; id: string; data: string; binary?: boolean } // binary: data contains raw byte values (xterm legacy mouse reports)
   | { t: 'resize'; id: string; cols: number; rows: number }
   | { t: 'select'; id: string }                // clears unread
-  | { t: 'spawn'; kind: NodeKind; harness?: Harness; title: string; cwd: string; prompt?: string; model?: string; effort?: Effort; role?: Role; profile?: Profile; parentId?: string | null; isolation?: Isolation; base?: string; preset?: string; after?: string[]; afterSuccess?: string[]; now?: boolean; fork?: string; account?: string } // account: Claude account name, human only (children inherit); fork: a live or archived node id whose conversation the new node starts from (claude --resume <session> --fork-session); the node must run the claude harness
+  | { t: 'spawn'; kind: NodeKind; harness?: Harness; title: string; cwd: string; prompt?: string; model?: string; effort?: Effort; role?: Role; profile?: Profile; parentId?: string | null; isolation?: Isolation; base?: string; preset?: string; after?: string[]; afterSuccess?: string[]; now?: boolean; fork?: string; account?: string; capUsd?: number } // capUsd: the node's spend cap; account: Claude account name, human only (children inherit); fork: a live or archived node id whose conversation the new node starts from (claude --resume <session> --fork-session); the node must run the claude harness
   | { t: 'close'; id: string; force?: boolean; worktree?: 'keep' | 'discard' }  // a root (orchestrator) is refused without force; worktree picks what happens to a dirty or unmerged worktree (default: refuse)
   | { t: 'merge'; id: string }                 // merge a worktree node's branch into its base, in the worktrees.mergeStyle style
   | { t: 'restart'; id: string; prompt?: string } // relaunch with a fresh session: clears context, keeps the node and its children; prompt is its first prompt
@@ -515,8 +558,11 @@ export type ClientMessage =
   | { t: 'followup'; id: string; prompt: string; title?: string } // continue an archived node's session as a new live node (claude --resume <session>) that starts on `prompt`; replies node (or error)
   | { t: 'send'; id: string; text: string; mode?: SendMode } // a message from the human, as `tl send` delivers it; replies sent
   | { t: 'mute'; id: string; muted: boolean }  // the human mutes or unmutes a node's OS notifications
+  | { t: 'cap'; id: string; usd: number | null; tree?: boolean } // the human sets a node's spend cap (tree: its root's tree cap); null goes back to the config's
   | { t: 'dnd'; on: boolean; minutes?: number } // do not disturb on (for minutes, else until turned off) or off
   | { t: 'suggestion'; id: string; action: 'insert' | 'dismiss'; at: number } // clear node id's suggested command; insert first types it into the node's shell, without Enter. `at` is the suggestion's: a newer one refuses the action
+  | { t: 'prRefresh'; id: string }           // re-read the PR status of the node's branch now; the result arrives as a node update
+  | { t: 'prFix'; id: string }               // send the node a message, as from the human, with its PR's failing checks and their log tails; replies sent, or error
   | { t: 'sessionOrder'; ids: string[] }    // save the session tab order (root ids, left to right); broadcast to every client
   ;
 

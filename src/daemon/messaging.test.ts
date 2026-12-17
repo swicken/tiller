@@ -561,6 +561,41 @@ describe('restart drain', () => {
   });
 });
 
+describe('spend cap', () => {
+  it('holds pastes to a capped target past the TTL, never steers it, and delivers once the cap is lifted', async () => {
+    let stop: string | undefined = 'its spend cap is reached';
+    const c = Object.assign(Object.create(m), { capStop: (id: string) => (id === 'a' ? stop : undefined) }) as Mgr;
+    const held = await deliver(c, 'p', 'a', 'more work');
+    expect(held).toMatchObject({ outcome: 'queued', detail: 'held: its spend cap is reached' });
+    m.set('a', { state: 'working' });
+    expect((await deliver(c, 'b', 'a', 'urgent', { mode: 'now' })).steer).toBeUndefined();
+    expect(m.typed).toEqual([]); // no Esc: the turn in progress finishes
+    await vi.advanceTimersByTimeAsync(2 * QUEUE_TTL_MS);
+    expect(messageStatus(c, 'p', held.messageId!)?.outcome).toBe('queued');
+    stop = undefined;
+    m.set('a', { state: 'done', doneSource: 'stop' }); // the raised cap shows the node again, which drains its queue
+    await vi.advanceTimersByTimeAsync(0);
+    expect(messageStatus(c, 'p', held.messageId!)?.outcome).toBe('delivered');
+  });
+});
+
+describe('spend cap across a restart', () => {
+  it('keeps a paste held for a cap past the TTL when the daemon stops without a drain', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'tlinbox-cap-'));
+    try {
+      const c = Object.assign(Object.create(m), { home, capStop: (id: string) => (id === 'a' ? 'its spend cap is reached' : undefined) }) as Mgr;
+      const held = await deliver(c, 'p', 'a', 'more work'); // a has no mod polling: it waits to be pasted
+      expect(held.outcome).toBe('queued');
+      saveInboxForRestart(c);
+      const file = join(home, 'inbox.json'), data = JSON.parse(readFileSync(file, 'utf8'));
+      for (const i of data.items) i.msg.enqueuedAt -= 2 * QUEUE_TTL_MS;
+      writeFileSync(file, JSON.stringify(data));
+      const next = Object.assign(Object.create(m), { home }) as Mgr; // restarted, and the cap since raised
+      expect(inbox(next, 'a').map((x) => x.id)).toEqual([held.messageId]);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+});
+
 describe('steer (mode now)', () => {
   it('to an idle target behaves like queue: pasted at once, no Esc, no steer line', async () => {
     const r = await deliver(m.mgr, 'a', 'b', 'hi', { mode: 'now' });
@@ -758,6 +793,21 @@ describe('station notices', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(child()).toHaveLength(2);
     expect(pasted()).toHaveLength(1);
+  });
+
+  it('leaves a child stopped on a usage limit to the daemon\'s resume, and tells the parent only when none is scheduled', async () => {
+    startNotices(m.mgr);
+    const pasted = () => m.sessions.get('p')!.pasted, child = () => m.sessions.get('a')!.pasted;
+    m.nodes.get('a')!.limit = { kind: 'usage', resumes: 0, resumeAt: Date.now() + 60_000 };
+    m.set('a', { state: 'done', errored: true, doneSource: 'stop', changedAt: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect([child(), pasted()]).toEqual([[], []]); // no immediate "continue": it would hit the limit again
+    m.nodes.get('a')!.limit = { kind: 'throttle', resumes: 4, gaveUp: true };
+    m.set('a', { state: 'done', errored: true, doneSource: 'stop', changedAt: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(child()).toEqual([]);
+    expect(pasted()).toHaveLength(1);
+    expect(pasted()[0]).toMatch(/\nfrom: tiller \(child a "T-a" stopped: throttled\)\n/);
   });
 
   it('tells the parent of the turn error when the queued "continue" message expires', async () => {

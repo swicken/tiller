@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { launchArgs } from './launch.js';
 import { findArchived } from './archive.js';
 import { cutOffText, NodeManager } from './manager.js';
+import { resumeText } from './limits.js';
 import { ack, claim, deliver, inbox } from './messaging.js';
 import { PtySession } from './pty.js';
 import type { NodeStatus, NodeView } from '../shared/protocol.js';
@@ -921,6 +922,25 @@ describe('restart drain and the cut-off message', () => {
     try { await restart(); } finally { vi.restoreAllMocks(); }
     expect(m.registry.get(first)!.midTurn).toBe(true);
     expect(inbox(m, first)).toHaveLength(1); // still told, once
+  });
+
+  it('shows a usage-limited node with its reset, keeps the resume across a restart, and sends it once due', async () => {
+    const { claude, restart } = await setup();
+    const id = await claude('limited');
+    m.applyHook(id, { hook_event_name: 'UserPromptSubmit' });
+    const reset = Date.now() + 60 * 60_000;
+    writeFileSync(m.registry.get(id)!.transcriptPath!, `${JSON.stringify({ isApiErrorMessage: true, error: 'rate_limit', quotaLimits: { resetsAt: reset / 1000 } })}\n`);
+    m.applyHook(id, { hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: "You've hit your 5-hour limit · resets 2pm (America/Toronto)" });
+    await expect.poll(() => m.view(id)!.limit).toEqual({ kind: 'usage', resumes: 0, resetsAt: reset, resumeAt: reset + 3 * 60_000 }); // from the transcript
+    expect(m.view(id)!.status).toMatchObject({ state: 'done', errored: true });
+    expect(m.view(id)!.status.activity).toMatch(/^usage limit, resets \d\d:\d\d; resumes \d\d:\d\d$/);
+    m.registry.update(id, { limit: { ...m.registry.get(id)!.limit!, resumeAt: Date.now() - 1 } }); // as if the reset passed while the daemon was down
+    await restart();
+    await expect.poll(() => inbox(m, id).map((x) => x.text)).toEqual([expect.stringContaining(resumeText({ kind: 'usage', resumes: 0 }))]);
+    expect(m.registry.get(id)!.limit!.resumes).toBe(1);
+    m.applyHook(id, { hook_event_name: 'UserPromptSubmit' });
+    m.applyHook(id, { hook_event_name: 'Stop' });
+    expect(m.registry.get(id)!.limit).toBeUndefined();
   });
 
   it('covers a crash: the turn in progress is persisted, and the message says the exit was unexpected', async () => {

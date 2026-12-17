@@ -18,6 +18,9 @@ const fieldHelp: Record<string, string> = {
   'limits.maxChildren': 'Maximum live children per agent.',
   'limits.stallMinutes': 'Minutes without progress before an agent is considered stalled.',
   'limits.maxMessagesPer10Min': 'Maximum messages one agent can send to one recipient in ten minutes.',
+  'limits.autoResume': 'Tell a Claude agent stopped by a usage limit or an overloaded API to continue once the limit resets, or after a short backoff.',
+  'limits.nodeCapUsd': 'Spend cap in USD for each agent. At 80 percent its parent is told; at the cap it gets no new work until you raise it. A project may only set a lower cap.',
+  'limits.treeCapUsd': 'Spend cap in USD for a root and all its descendants. You are told at 80 percent; at the cap the whole tree gets no new work until you raise it. A project may only set a lower cap.',
   'worktrees.isolation': 'Default isolation for Claude workers when spawn options do not specify it.',
   'worktrees.branchPrefix': 'Prefix used when creating worktree branches.',
   'worktrees.mergeStyle': 'Default strategy for merging worktree branches.',
@@ -27,6 +30,8 @@ const fieldHelp: Record<string, string> = {
   'daemon.digestAfterMinutes': 'Minutes away from the app before returning shows an activity digest.',
   'daemon.maxLiveNodes': 'Maximum live nodes managed by the daemon.',
   'daemon.maxWorking': 'Maximum Claude agents working at once. Additional spawns queue. Zero means unlimited.',
+  'daemon.prStatus': 'Show the pull request and CI state of branches pushed to GitHub, read with the gh CLI. Read-only.',
+  'daemon.prPollMinutes': 'Minutes between re-reads of every branch’s pull request. A turn ending or the refresh button reads sooner.',
 };
 function field(key: string, label: string, extra: { help?: string } = {}): Field {
   const metadata = SETTINGS_FIELDS.find((entry) => entry.key === key);
@@ -43,7 +48,8 @@ export const groups: { title: string; homeOnly?: boolean; help?: string; fields:
     field('notifications.treeDoneSummary', 'One completion summary per tree'),
     field('notifications.quietHours', 'Quiet hours', { help: 'Local time HH:MM-HH:MM; can cross midnight. Needs-you and approval banners remain visible without sound.' }),
   ] },
-  { title: 'Limits', help: 'Spawn caps apply to agents; the human is exempt.', fields: ['maxDepth', 'maxChildren', 'stallMinutes', 'maxMessagesPer10Min'].map((key) => field(`limits.${key}`, key)) },
+  { title: 'Limits', help: 'Spawn caps apply to agents; the human is exempt.', fields: [...['maxDepth', 'maxChildren', 'stallMinutes', 'maxMessagesPer10Min'].map((key) => field(`limits.${key}`, key)),
+    field('limits.nodeCapUsd', 'Node spend cap (USD)'), field('limits.treeCapUsd', 'Tree spend cap (USD)'), field('limits.autoResume', 'Resume after usage limits')] },
   { title: 'Worktrees', help: 'Control repository isolation, branches, and worktree lifecycle commands.', fields: [
     field('worktrees.isolation', 'Default isolation'), field('worktrees.branchPrefix', 'Branch prefix'),
     field('worktrees.taskBranch', 'Task branch', { help: 'Must contain {slug}.' }), field('worktrees.mergeStyle', 'Merge style'),
@@ -58,7 +64,7 @@ export const groups: { title: string; homeOnly?: boolean; help?: string; fields:
     field('gate.retries', 'Retry attempts', { help: 'Additional attempts allowed after a completion check fails.' }), field('gate.timeoutMinutes', 'Timeout (minutes)', { help: 'Maximum time each completion check can run.' }),
   ] },
   { title: 'Legacy Claude roles', help: 'Fallback model and effort for legacy Claude role defaults. Task profiles take precedence.', fields: ['orchestrator', 'worker'].flatMap((role) => [field(`roles.${role}.model`, `${role} model`), field(`roles.${role}.effort`, `${role} effort`)]) },
-  { title: 'Daemon', homeOnly: true, help: 'Global daemon settings. maxWorking = 0 means unlimited.', fields: [field('daemon.resumeOnStart', 'Resume on start'), ...['resumeMaxAgeDays', 'sessionsKeepDays', 'digestAfterMinutes', 'maxLiveNodes', 'maxWorking'].map((key) => field(`daemon.${key}`, key))] },
+  { title: 'Daemon', homeOnly: true, help: 'Global daemon settings. maxWorking = 0 means unlimited.', fields: [field('daemon.resumeOnStart', 'Resume on start'), ...['resumeMaxAgeDays', 'sessionsKeepDays', 'digestAfterMinutes', 'maxLiveNodes', 'maxWorking'].map((key) => field(`daemon.${key}`, key)), field('daemon.prStatus', 'Pull request status'), field('daemon.prPollMinutes', 'Pull request poll (minutes)')] },
 ];
 export function formatValue(value: unknown): string { return value === undefined ? 'Harness default / unset' : typeof value === 'string' ? value : JSON.stringify(value); }
 export function inputValue(value: unknown, field: Field): string {

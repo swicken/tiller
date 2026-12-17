@@ -52,6 +52,18 @@ describe('explainText', () => {
     expect(text).not.toContain('Stall timer');
   });
 
+  it('explains a usage-limit stop and a spend cap that holds messages', () => {
+    const text = explainText({
+      ...base, state: 'done', doneSource: 'stop', limit: { kind: 'usage', resumes: 1, resetsAt: now + 60 * min, resumeAt: now + 61 * min },
+      capStopped: 'node spend $5.02 reached its $5 cap',
+      messages: { pending: [{ messageId: 'm-2', from: 'n-0', text: 'next task', via: 'inbox' }], receipts: [], modPolledAt: now },
+    }, now);
+    expect(text).toMatch(/Its last turn stopped on Claude's usage limit, which resets at \d\d:\d\d:\d\d\. The daemon has sent 1 continue message for it; the next is due at \d\d:\d\d:\d\d\./);
+    expect(text).toContain('It gets no new work because of its spend cap: node spend $5.02 reached its $5 cap.');
+    expect(text).toContain('1 message is waiting for it; they are held until the human raises its spend cap:');
+    expect(explainText({ ...base, limit: { kind: 'throttle', resumes: 3, gaveUp: true } }, now)).toContain('an API throttle (rate limit or overload). The daemon has sent 3 continue messages for it; it has given up resuming.');
+  });
+
   it('explains an idle node, an armed one, a trust watch and a worktree', () => {
     expect(explainText({ ...base, state: 'done', doneSource: 'sweep', stale: true }, now)).toContain('no hook arrived for 20 minutes, so the stale sweep marked it done');
     const armed = explainText({ ...base, state: 'armed', pending: { after: ['n-a', 'n-b'], afterSuccess: ['n-c'], met: ['n-b'] } }, now);
