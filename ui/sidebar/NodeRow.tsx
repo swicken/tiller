@@ -8,6 +8,7 @@ import { RenameInput } from '../controls/RenameInput';
 import { selectNode, toggleCollapsed, useStore } from '../store';
 import { isAgentKind, needsYou } from '../../src/shared/protocol';
 import { ItemChip, tail } from '../agora/ItemChip';
+import { PrBadge } from './PrStatus';
 import { accountMismatch, kindTag, KIND_LABEL, statusKind, type Row } from './tree';
 
 export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
@@ -19,7 +20,7 @@ export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
   const agent = isAgentKind(node.kind);
   const model = shortModel(s.model ?? node.model);
   const effort = s.effort ?? node.effort;
-  const branch = node.worktree?.branch ?? s.git?.branch;
+  const branch = node.worktree?.branch ?? s.git?.branch ?? node.pr?.branch;
   const needs = descendants.filter((d) => needsYou(d.status)).length;
   const blocked = s.state === 'blocked' && !s.exited;
   const kind = statusKind(node);
@@ -88,7 +89,7 @@ export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
           {effort && <span className="row-effort" title={`Reasoning effort: ${effort}`}>{shortEffort(effort)}</span>}
           {s.contextPct !== undefined && <CtxBar pct={s.contextPct} />}
         </div>}
-        {branch && <div className="row-workspace" title={`Branch: ${branch}`}>{branch}</div>}
+        {branch && <div className="row-workspace" title={`Branch: ${branch}`}>{node.pr && <PrBadge pr={node.pr} />}{branch}</div>}
       </div>
     </div>
   );

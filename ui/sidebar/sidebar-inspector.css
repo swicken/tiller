@@ -24,3 +24,6 @@
 #sidebar-inspector details { margin-top: 10px; font-size: 12px; }
 #sidebar-inspector summary { cursor: pointer; color: var(--dim); }
 #sidebar-inspector summary:hover { color: var(--fg); }
+#sidebar-inspector .inspector-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+#sidebar-inspector .bad { color: var(--bad); }
+#sidebar-inspector a { color: var(--accent); }

@@ -264,6 +264,28 @@ export interface NodeView extends NodeRecord {
   repoAccount?: string | null;
   /** The node's session on the Agora bus, when Agora is present and the session is on it (see AgoraState). Computed per poll, never persisted. */
   agora?: AgoraNode;
+  /** The pull request for the node's branch (a worktree's, or the one checked out in its cwd), read with gh. Never persisted. */
+  pr?: PrStatus;
+}
+
+/** One CI check of a pull request; url is its details page (for GitHub Actions, the job). */
+export interface PrCheck { name: string; url?: string }
+/**
+ * The newest pull request whose head is a node's branch, as `gh pr list` reports it. Only branches with an upstream on a
+ * GitHub remote are read (docs/worktrees.md#pull-request-status). checks: the combined CI result, 'none' when it has no
+ * checks; failing names each failed check. review: GitHub's review decision, absent when no review is required.
+ */
+export interface PrStatus {
+  number: number;
+  url: string;
+  title: string;
+  branch: string;
+  state: 'open' | 'draft' | 'merged' | 'closed';
+  checks: 'passing' | 'failing' | 'pending' | 'none';
+  failing?: PrCheck[];
+  review?: 'approved' | 'changes' | 'required';
+  /** When it was read. */
+  at: number;
 }
 
 /** Whether Agora (the team bus) is usable from this machine. Every Agora feature in Tiller is off unless `available` is true: the `agora` CLI is on PATH, its daemon answers, and it is attached to a team. */
@@ -522,6 +544,8 @@ export type ClientMessage =
   | { t: 'mute'; id: string; muted: boolean }  // the human mutes or unmutes a node's OS notifications
   | { t: 'dnd'; on: boolean; minutes?: number } // do not disturb on (for minutes, else until turned off) or off
   | { t: 'suggestion'; id: string; action: 'insert' | 'dismiss'; at: number } // clear node id's suggested command; insert first types it into the node's shell, without Enter. `at` is the suggestion's: a newer one refuses the action
+  | { t: 'prRefresh'; id: string }           // re-read the PR status of the node's branch now; the result arrives as a node update
+  | { t: 'prFix'; id: string }               // send the node a message, as from the human, with its PR's failing checks and their log tails; replies sent, or error
   | { t: 'sessionOrder'; ids: string[] }    // save the session tab order (root ids, left to right); broadcast to every client
   ;
 

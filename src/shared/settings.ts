@@ -67,7 +67,7 @@ export const SETTINGS_FIELDS: SettingsField[] = [
   ...['branchPrefix', 'taskBranch'].map(k => field(`worktrees.${k}`, 'text')),
   ...['include', 'setup', 'teardown', 'protected'].map(k => field(`worktrees.${k}`, 'lines')),
   field('gate.command', 'text'), field('gate.retries', 'number', { min: 0, integer: true }), field('gate.timeoutMinutes', 'number', { min: 0 }),
-  field('daemon.resumeOnStart', 'boolean'),
+  field('daemon.resumeOnStart', 'boolean'), field('daemon.prStatus', 'boolean'), field('daemon.prPollMinutes', 'number', { min: 0.5 }),
   ...['resumeMaxAgeDays', 'sessionsKeepDays', 'digestAfterMinutes', 'maxLiveNodes', 'maxWorking'].map(k => field(`daemon.${k}`, 'number', { min: 0, integer: k.startsWith('max') })),
   ...['needsYou', 'done', 'errored', 'exited', 'approval'].map(k => field(`notifications.kinds.${k}`, 'select', { options: ['banner', 'sound', 'silent'] })),
   field('notifications.treeDoneSummary', 'boolean'), field('notifications.quietHours', 'text'),

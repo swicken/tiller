@@ -28,6 +28,8 @@ const fieldHelp: Record<string, string> = {
   'daemon.digestAfterMinutes': 'Minutes away from the app before returning shows an activity digest.',
   'daemon.maxLiveNodes': 'Maximum live nodes managed by the daemon.',
   'daemon.maxWorking': 'Maximum Claude agents working at once. Additional spawns queue. Zero means unlimited.',
+  'daemon.prStatus': 'Show the pull request and CI state of branches pushed to GitHub, read with the gh CLI. Read-only.',
+  'daemon.prPollMinutes': 'Minutes between re-reads of every branch’s pull request. A turn ending or the refresh button reads sooner.',
 };
 function field(key: string, label: string, extra: { help?: string } = {}): Field {
   const metadata = SETTINGS_FIELDS.find((entry) => entry.key === key);
@@ -59,7 +61,7 @@ export const groups: { title: string; homeOnly?: boolean; help?: string; fields:
     field('gate.retries', 'Retry attempts', { help: 'Additional attempts allowed after a completion check fails.' }), field('gate.timeoutMinutes', 'Timeout (minutes)', { help: 'Maximum time each completion check can run.' }),
   ] },
   { title: 'Legacy Claude roles', help: 'Fallback model and effort for legacy Claude role defaults. Task profiles take precedence.', fields: ['orchestrator', 'worker'].flatMap((role) => [field(`roles.${role}.model`, `${role} model`), field(`roles.${role}.effort`, `${role} effort`)]) },
-  { title: 'Daemon', homeOnly: true, help: 'Global daemon settings. maxWorking = 0 means unlimited.', fields: [field('daemon.resumeOnStart', 'Resume on start'), ...['resumeMaxAgeDays', 'sessionsKeepDays', 'digestAfterMinutes', 'maxLiveNodes', 'maxWorking'].map((key) => field(`daemon.${key}`, key))] },
+  { title: 'Daemon', homeOnly: true, help: 'Global daemon settings. maxWorking = 0 means unlimited.', fields: [field('daemon.resumeOnStart', 'Resume on start'), ...['resumeMaxAgeDays', 'sessionsKeepDays', 'digestAfterMinutes', 'maxLiveNodes', 'maxWorking'].map((key) => field(`daemon.${key}`, key)), field('daemon.prStatus', 'Pull request status'), field('daemon.prPollMinutes', 'Pull request poll (minutes)')] },
 ];
 export function formatValue(value: unknown): string { return value === undefined ? 'Harness default / unset' : typeof value === 'string' ? value : JSON.stringify(value); }
 export function inputValue(value: unknown, field: Field): string {

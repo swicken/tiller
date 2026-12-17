@@ -49,6 +49,8 @@ The layer column says where a key may be set: "project, home" means either file,
 | `daemon.digestAfterMinutes` | number | `10` | home | A window regaining focus after this long with no focused window gets the away digest. |
 | `daemon.maxLiveNodes` | integer | `20` | home | An agent's spawn is refused once this many nodes are live. |
 | `daemon.maxWorking` | integer | `0` | home | Claude nodes working at once; past it a spawn is queued. 0 means no cap. |
+| `daemon.prStatus` | boolean | `true` | home | Show each node's pull request and CI state, read with the `gh` CLI. False runs no `gh` and hides the badges. See [pull request status](worktrees.md#pull-request-status). |
+| `daemon.prPollMinutes` | positive number | `3` | home | How often every branch's pull request is re-read. A turn ending and the inspector's Refresh read sooner. |
 | `notifications.kinds.needsYou` | `banner`, `sound`, `silent` | `sound` | project, home | How a node that needs approval or an answer is notified. |
 | `notifications.kinds.errored` | as above | `silent` | project, home | How a turn that ended in an error is notified. |
 | `notifications.kinds.done` | as above | `banner` | project, home | Level for the tree completion summary, or individual finished turns when tree summaries are disabled. |
