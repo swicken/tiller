@@ -12,10 +12,22 @@ type Mgr = Pick<NodeManager, 'registry' | 'home' | 'projectDir' | 'rootIdOf' | '
 
 const INCOMPLETE = ' (a lower bound: some usage had no price)';
 
+/** How long a project's limits are reused: view() resolves caps for every node on each mod's once-a-second /tree poll. */
+const LIMITS_MS = 2000;
+const limitsCache = new Map<string, { at: number; limits: ReturnType<typeof loadConfig>['limits'] }>();
+/** The project's limits, read at most once per LIMITS_MS, so an edit to a config file takes effect within that. */
+function limitsOf(m: Mgr, dir: string) {
+  const key = `${m.home}\0${dir}`, now = Date.now(), hit = limitsCache.get(key);
+  if (hit && now - hit.at < LIMITS_MS) return hit.limits;
+  const limits = loadConfig(dir, m.home).limits;
+  limitsCache.set(key, { at: now, limits });
+  return limits;
+}
+
 /** The node's own cap: its record's, else its project's limits.nodeCapUsd. */
-const nodeCap = (m: Mgr, rec: NodeRecord) => rec.capUsd ?? loadConfig(m.projectDir(rec), m.home).limits.nodeCapUsd;
+const nodeCap = (m: Mgr, rec: NodeRecord) => rec.capUsd ?? limitsOf(m, m.projectDir(rec)).nodeCapUsd;
 /** A root's tree cap: its record's, else its project's limits.treeCapUsd. */
-const treeCap = (m: Mgr, root: NodeRecord) => root.treeCapUsd ?? loadConfig(m.projectDir(root), m.home).limits.treeCapUsd;
+const treeCap = (m: Mgr, root: NodeRecord) => root.treeCapUsd ?? limitsOf(m, m.projectDir(root)).treeCapUsd;
 
 /** The spend of a root's tree: every live node in it plus the closed ones the root keeps. */
 export function treeSpend(m: Mgr, root: NodeRecord): { usd: number; incomplete: boolean } {
@@ -46,14 +58,18 @@ export function budgetOf(m: Mgr, id: string): NodeView['budget'] {
 export const capStop = (m: Mgr, id: string): string | undefined => budgetOf(m, id)?.stopped;
 
 /**
- * The cap to record on a new node that asked for `requested`: never above its project's node cap (a spawn may only
- * lower it) nor its tree's remaining budget. Undefined when none was asked for; the tree cap bounds the node anyway.
+ * The cap to record on a new node: what it asked for (a spawn may only lower its project's node cap), and never more
+ * than what its parent has left of a cap set on the parent's record, so a capped node cannot hand its work to uncapped
+ * children; nor more than its tree's remaining budget. Undefined when it asked for none and its parent has no such cap:
+ * the configured caps then apply, and the tree cap bounds it anyway.
  */
 export function spawnCap(m: Mgr, requested: number | undefined, project: string, parentId: string | null): number | undefined {
-  if (requested === undefined) return undefined;
+  const parent = parentId ? m.registry.get(parentId) : undefined;
+  const parentLeft = parent?.capUsd === undefined ? Infinity : Math.max(0, parent.capUsd - (parent.spentUsd ?? 0));
+  if (requested === undefined && parentLeft === Infinity) return undefined;
   const root = parentId ? m.registry.get(m.rootIdOf(parentId)) : undefined, tcap = root && treeCap(m, root);
-  const remaining = tcap === undefined ? Infinity : Math.max(0, tcap - treeSpend(m, root!).usd);
-  return Math.min(requested, loadConfig(project, m.home).limits.nodeCapUsd ?? Infinity, remaining);
+  const treeLeft = tcap === undefined ? Infinity : Math.max(0, tcap - treeSpend(m, root!).usd);
+  return Math.min(requested ?? Infinity, limitsOf(m, project).nodeCapUsd ?? Infinity, parentLeft, treeLeft);
 }
 
 /**

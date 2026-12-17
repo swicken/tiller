@@ -579,6 +579,23 @@ describe('spend cap', () => {
   });
 });
 
+describe('spend cap across a restart', () => {
+  it('keeps a paste held for a cap past the TTL when the daemon stops without a drain', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'tlinbox-cap-'));
+    try {
+      const c = Object.assign(Object.create(m), { home, capStop: (id: string) => (id === 'a' ? 'its spend cap is reached' : undefined) }) as Mgr;
+      const held = await deliver(c, 'p', 'a', 'more work'); // a has no mod polling: it waits to be pasted
+      expect(held.outcome).toBe('queued');
+      saveInboxForRestart(c);
+      const file = join(home, 'inbox.json'), data = JSON.parse(readFileSync(file, 'utf8'));
+      for (const i of data.items) i.msg.enqueuedAt -= 2 * QUEUE_TTL_MS;
+      writeFileSync(file, JSON.stringify(data));
+      const next = Object.assign(Object.create(m), { home }) as Mgr; // restarted, and the cap since raised
+      expect(inbox(next, 'a').map((x) => x.id)).toEqual([held.messageId]);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+});
+
 describe('steer (mode now)', () => {
   it('to an idle target behaves like queue: pasted at once, no Esc, no steer line', async () => {
     const r = await deliver(m.mgr, 'a', 'b', 'hi', { mode: 'now' });

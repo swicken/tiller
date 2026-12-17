@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +6,7 @@ import { NodeManager, type NotifyEvent } from './manager.js';
 import { ack, deliver, HUMAN, inbox, messageStatus } from './messaging.js';
 
 let home = '', m: NodeManager | undefined;
-afterEach(async () => { await m?.shutdown(); m = undefined; rmSync(home, { recursive: true, force: true }); });
+afterEach(async () => { await m?.shutdown(); m = undefined; vi.useRealTimers(); rmSync(home, { recursive: true, force: true }); });
 
 /** A manager whose claude is a shell that sleeps, with `limits` in the home config. */
 function setup(limits: object) {
@@ -25,7 +25,7 @@ function setup(limits: object) {
   const spawn = async (parentId: string | null, capUsd?: number) =>
     (await mgr.spawn({ kind: 'claude', title: parentId ? 'child' : 'root', cwd: home, parentId, byHuman: !parentId, capUsd })).id;
   const measure = (id: string, usd: number, incomplete = false) => mgr.applyModEvent(id, { event: 'session.measure', payload: { cost: { usd, incomplete } } });
-  return { mgr, notices, sent, spawn, measure };
+  return { mgr, notices, sent, spawn, measure, opts: { home, shell: '/bin/sh', path: `${bin}:/usr/bin:/bin` } };
 }
 
 const sends = new WeakMap<NodeManager, [string, string][]>();
@@ -96,6 +96,50 @@ describe('node spend cap', () => {
     const root = await spawn(null);
     expect(mgr.registry.get(await spawn(root, 5))!.capUsd).toBe(2);
     expect(mgr.registry.get(await spawn(root, 0.5))!.capUsd).toBe(0.5);
+  });
+});
+
+describe('spend cap across a restart', () => {
+  it('keeps a message held for longer than the queue TTL through a restart without a drain, and delivers it once the cap is raised', async () => {
+    const { mgr, spawn, measure, opts } = setup({ nodeCapUsd: 1 });
+    const root = await spawn(null), child = await spawn(root);
+    inbox(mgr, child);
+    measure(child, 1);
+    const r = await deliver(mgr, HUMAN, child, 'next task');
+    expect(r.outcome).toBe('queued');
+    await mgr.shutdown(); // tl stop, an app quit or a crash: no drain, so the file is not marked held
+    // The message has waited 10 minutes, twice the queue TTL.
+    const file = join(home, 'inbox.json'), data = JSON.parse(readFileSync(file, 'utf8'));
+    expect(data.held).toBeUndefined();
+    for (const i of data.items) i.msg.enqueuedAt -= 10 * 60_000;
+    writeFileSync(file, JSON.stringify(data));
+    const next = m = new NodeManager(opts);
+    expect(inbox(next, child)).toEqual([]); // still capped: still held
+    expect(messageStatus(next, HUMAN, r.messageId!)?.outcome).toBe('queued');
+    next.setCap(child, 2);
+    expect(inbox(next, child).map((x) => x.id)).toEqual([r.messageId]);
+  });
+});
+
+describe('caps from config', () => {
+  it('reads a changed config within a few seconds, not on every view', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { mgr, spawn } = setup({ nodeCapUsd: 1 });
+    const root = await spawn(null);
+    expect(mgr.view(root)!.budget?.node?.cap).toBe(1);
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ limits: { nodeCapUsd: 3 } }));
+    expect(mgr.view(root)!.budget?.node?.cap).toBe(1);
+    vi.setSystemTime(Date.now() + 2500);
+    expect(mgr.view(root)!.budget?.node?.cap).toBe(3);
+  });
+
+  it('caps a child of a node with its own cap at what that node has left', async () => {
+    const { mgr, spawn, measure } = setup({});
+    const root = await spawn(null), worker = await spawn(root, 2);
+    expect(mgr.registry.get(await spawn(root))!.capUsd).toBeUndefined(); // no caps anywhere: none
+    measure(worker, 0.5);
+    expect(mgr.registry.get(await spawn(worker))!.capUsd).toBe(1.5);
+    expect(mgr.registry.get(await spawn(worker, 1))!.capUsd).toBe(1);
   });
 });
 
