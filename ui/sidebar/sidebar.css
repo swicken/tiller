@@ -58,6 +58,7 @@
 .row-state.needs { color: var(--needs); }
 .row-state.errored { color: var(--bad); }
 .row-activity { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ui); }
+.row-note { padding-left: 34px; font-size: 11px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ui); font-style: italic; }
 .row-signals { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
 .row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 2px; color: var(--dim); }
 .row-model { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }

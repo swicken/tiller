@@ -69,6 +69,28 @@ process.stdin.on('data', (d) => {
     await expect.poll(() => m!.session(id)?.screenTail(30).join('\n') ?? 'exited', { timeout: 3000 }).toContain('trusted');
     expect(m.view(id)!.status.exited).toBeFalsy();
   });
+
+  it('keeps a relaunch\'s trust-watch marker when the old launch\'s watch ends after it', async () => {
+    home = mkdtempSync(join(tmpdir(), 'tl-'));
+    m = new NodeManager({ home: join(home, 'tl'), shell: '/bin/sh' });
+    const { id } = await m.spawn({ kind: 'terminal', title: 't', cwd: home });
+    const rt = m.runtimes.get(id)!, real = rt.session;
+    const fake = () => ({ exited: false, flush: async () => {}, screenTail: () => [], write: async () => {} });
+    const watch = (s: unknown) => (m as unknown as { watchTrust: (id: string, s: unknown, cwd: string, dir: undefined) => Promise<void> }).watchTrust(id, s, home, undefined);
+    const old = fake(), relaunched = fake();
+    rt.session = old as never;
+    const first = watch(old);
+    await new Promise((r) => setTimeout(r, 20));
+    rt.session = relaunched as never; // a restart within the watch window
+    const second = watch(relaunched);
+    const since = rt.trustWatchSince;
+    await first; // the old loop sees its session replaced and ends
+    expect(rt.trustWatchSince).toBe(since);
+    relaunched.exited = true;
+    await second;
+    expect(rt.trustWatchSince).toBeUndefined();
+    rt.session = real;
+  });
 });
 
 describe('NodeManager tokens and files', () => {
@@ -257,7 +279,9 @@ describe('NodeManager restart', () => {
     const root = (await m.spawn({ kind: 'terminal', title: 'root', cwd: tmpdir() }));
     const kid = (await m.spawn({ kind: 'terminal', title: 'kid', cwd: tmpdir(), parentId: root.id }));
     const pid = m.session(root.id)!.pid;
+    m.setStatusLine(root.id, 'halfway through the old session');
     expect(m.restart(root.id)).toEqual({ ok: true });
+    expect(m.view(root.id)!.statusLine).toBeUndefined(); // the fresh session did not write it
     expect(m.session(root.id)!.pid).not.toBe(pid);
     expect(m.view(root.id)).toMatchObject({ id: root.id, parentId: null, title: 'root', status: { activity: 'restarting' } });
     expect(m.view(kid.id)!.parentId).toBe(root.id);

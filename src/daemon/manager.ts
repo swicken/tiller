@@ -195,7 +195,15 @@ export interface NodeRuntime {
   watches?: CompletionWatches;
   /** The command the agent last suggested for the node's shell (suggest_command), until the human inserts or dismisses it. */
   suggestion?: Suggestion;
+  /** The latest hook and lifecycle events, oldest first (at most RECENT_EVENTS), for tl explain. */
+  events?: RecentEvent[];
+  /** When the folder-trust dialog watch started, while it runs. */
+  trustWatchSince?: number;
 }
+
+/** One hook or lifecycle event as tl explain shows it: its name and, for a tool event, the tool. */
+export interface RecentEvent { at: number; name: string; tool?: string }
+const RECENT_EVENTS = 50;
 
 /**
  * Owns the registry, the live PTYs and the per-node status. Events (node:events):
@@ -711,7 +719,7 @@ export class NodeManager extends EventEmitter {
     const sessionId = isAgentKind(rec.kind) ? randomUUID() : undefined;
     const transcriptPath = isAgentKind(rec.kind) && adapterFor(rec).id !== 'claude' && rec.transcriptPath && sessionId
       ? join(dirname(rec.transcriptPath), `${sessionId}.jsonl`) : undefined;
-    this.registry.update(id, { ...fresh, sessionId, transcriptPath, previousSessions, ...(rec.sessionHistory ? { sessionHistory } : {}) });
+    this.registry.update(id, { ...fresh, sessionId, transcriptPath, previousSessions, statusLine: undefined, ...(rec.sessionHistory ? { sessionHistory } : {}) });
     rt.status = { state: initialState(rec.kind), activity: 'restarting', changedAt: Date.now() };
     try {
       this.writeFiles(id);
@@ -783,7 +791,7 @@ export class NodeManager extends EventEmitter {
       this.registry.update(id, { kind: 'agent', harness, sessionId, transcriptPath: undefined,
         previousSessions: sessionChain(rec), sessionHistory,
         credentialGeneration: randomUUID(), model: defaults.model, effort: defaults.effort, explicit: [], permissionMode: undefined, preset: undefined,
-        forkSession: undefined, lastCost: undefined, limit: undefined });
+        forkSession: undefined, lastCost: undefined, limit: undefined, statusLine: undefined });
       this.limits.forget(id);
       clearTimeout(rt.interruptTimer);
       rt.lastHookAt = rt.turnStart = rt.lastCostEvent = undefined;
@@ -927,6 +935,17 @@ export class NodeManager extends EventEmitter {
     if (this.registry.update(id, { title })) this.emitNode(id);
   }
 
+  /** Set the agent's status line (already cleaned by the caller), or clear it with an empty text. */
+  setStatusLine(id: string, text: string): void {
+    if (this.registry.update(id, { statusLine: text ? { text, at: Date.now() } : undefined })) this.emitNode(id);
+  }
+
+  private noteEvent(rt: NodeRuntime, at: number, name: string, tool?: unknown): void {
+    const events = rt.events ??= [];
+    events.push({ at, name, ...(typeof tool === 'string' ? { tool } : {}) });
+    if (events.length > RECENT_EVENTS) events.shift();
+  }
+
   /** Ids of the nodes that get a session tab, oldest first: those with no parent, or whose parent was closed (its children stay), as the UI counts them. */
   private tabRoots(): string[] {
     return this.registry.list().filter((n) => !(n.parentId && this.registry.get(n.parentId)))
@@ -1023,6 +1042,7 @@ export class NodeManager extends EventEmitter {
     if (rec.credentialGeneration && typeof event.session_id === 'string' && event.session_id !== rec.sessionId) return;
     const now = Date.now();
     rt.lastHookAt = now;
+    this.noteEvent(rt, now, event.hook_event_name, event.tool_name);
     if (event.hook_event_name === 'UserPromptSubmit') {
       rt.turnStart = now;
       rt.starting = false;
@@ -1057,6 +1077,7 @@ export class NodeManager extends EventEmitter {
     if (!rt || !prev) return;
     const now = Date.now();
     if (process.env.TL_DEBUG) console.log(`${new Date(now).toISOString().slice(11, 23)} mod ${nodeId.slice(0, 6)} ${ev.event} ${JSON.stringify(ev.payload).slice(0, 300)}`);
+    if (ev.event !== 'session.measure') this.noteEvent(rt, now, ev.event);
     if (ev.event === 'turn.start') {
       // Claude's UserPromptSubmit hook owns its turn boundary; a late/duplicate mod start must not clear state.
       const rec = this.registry.get(nodeId);
@@ -1391,6 +1412,14 @@ export class NodeManager extends EventEmitter {
    */
   private async watchTrust(id: string, s: PtySession, cwd: string, claudeConfigDir: string | undefined): Promise<void> {
     const auto = trustPolicy(cwd, readClaudeJson(claudeConfigDir)) === 'auto';
+    const watched = this.runtimes.get(id);
+    const since = Date.now();
+    if (watched) watched.trustWatchSince = since;
+    // A relaunch may have started its own watch meanwhile: leave its marker alone.
+    try { await this.trustLoop(id, s, auto); } finally { if (watched?.trustWatchSince === since) watched.trustWatchSince = undefined; }
+  }
+
+  private async trustLoop(id: string, s: PtySession, auto: boolean): Promise<void> {
     let downAt = 0;
     for (const end = Date.now() + TRUST_WATCH_MS; Date.now() < end; await sleep(250)) {
       const rt = this.runtimes.get(id);

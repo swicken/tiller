@@ -66,6 +66,8 @@ const usage = () => `tl: control tiller. With no arguments, start the daemon if 
                                                       commits only (no rebase, no push); stops at the first conflict, naming the
                                                       branch and files; refuses protected branches and ones checked out anywhere
   tl diff <id> [--stat]                               what a worktree node changed since it branched, committed or not
+  tl explain <id> [--json]                            why a node shows its state: recent hook events, stall timer, waiting
+                                                      messages and receipts, gate, trust watch and worktree
   tl send [--now] <id> "text"                         --now interrupts the target's turn if it is working (a steer)
   tl withdraw <messageId>                             take back a queued message that has not been delivered yet
   tl read <id> [outcome|summary|transcript|terminal] [--lines N]   (all but terminal also read a closed node)
@@ -157,6 +159,7 @@ const { values: f, positionals: pos } = parseArgs({
     worktree: { type: 'boolean' }, 'no-app': { type: 'boolean' }, since: { type: 'string' }, follow: { type: 'boolean' }, 'keep-branch': { type: 'boolean' }, discard: { type: 'boolean' }, detached: { type: 'boolean' }, check: { type: 'boolean' }, close: { type: 'boolean' }, 'when-idle': { type: 'boolean' }, stat: { type: 'boolean' }, preset: { type: 'string' },
     after: { type: 'string', multiple: true }, 'after-success': { type: 'string', multiple: true }, now: { type: 'boolean' },
     fork: { type: 'string' }, root: { type: 'string' }, tree: { type: 'boolean' }, 'cap-usd': { type: 'string' }, session: { type: 'string' }, base: { type: 'string' }, account: { type: 'string' }, item: { type: 'string' },
+    json: { type: 'boolean' },
   },
 });
 /** `--after a,b --after c` as [a, b, c]; undefined when absent. */
@@ -297,6 +300,11 @@ switch (cmd) {
     if (!pos[0]) fail(usage());
     await call('diff', { nodeId: pos[0], stat: f.stat });
     break;
+  case 'explain': {
+    const r = await call('explain', { nodeId: pos[0] ?? fail(usage()) }, false);
+    console.log(f.json ? JSON.stringify(r.data, null, 2) : r.text);
+    break;
+  }
   case 'send':
     if (pos.length < 2) fail(usage());
     await call('send', { nodeId: pos[0], text: pos.slice(1).join(' '), mode: f.now ? 'now' : undefined });

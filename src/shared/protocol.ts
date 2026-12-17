@@ -230,6 +230,8 @@ export interface NodeRecord {
   forkSession?: string;
   /** The archived node whose session this one continues (followup). */
   followupOf?: string;
+  /** What the agent says it is doing now (set_status): one line of printable text, at most STATUS_LINE_MAX characters. Absent when cleared. */
+  statusLine?: { text: string; at: number };
   /** Set while the node's last turn ended on a usage limit or an API throttle; see src/daemon/limits.ts. Persisted so a pending resume survives a restart. */
   limit?: NodeLimit;
 }
@@ -240,6 +242,8 @@ export interface NodeRecord {
  * when none is (automatic resume off, or it gave up). resetsAt: the usage limit's reset, when known.
  */
 export interface NodeLimit { kind: 'usage' | 'throttle'; resumes: number; resetsAt?: number; resumeAt?: number; gaveUp?: boolean }
+
+export const STATUS_LINE_MAX = 120;
 
 /** Do not disturb: while on (and before `until`, when set) the daemon sends no OS notifications. Not persisted. */
 export interface Dnd { on: boolean; until?: number }

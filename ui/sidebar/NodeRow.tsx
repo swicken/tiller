@@ -54,6 +54,7 @@ export function NodeRow({ row, tabStop }: { row: Row; tabStop?: boolean }) {
           <span className="age" title="Time since last state change">{fmtAge(now - s.changedAt)}</span>
           <ActionButtons node={node} />
         </div>
+        {node.statusLine && <div className="row-note" title={`Status from the agent, set ${fmtAge(now - node.statusLine.at)} ago: ${node.statusLine.text}`}>{node.statusLine.text}</div>}
         <div className="row-status">
           <span className={`row-state ${kind}`}>{node.kind === 'terminal' ? `terminal · ${state}` : state}</span>
           {s.activity && <span className={`row-activity${blocked || limited ? ' warn' : ''}`} title={s.activity}>{s.activity}</span>}
