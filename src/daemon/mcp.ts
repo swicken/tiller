@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { dndActive, EFFORTS, finished, ISOLATIONS, NODE_KINDS, ROLES, type ArchivedNode, type Diff, type Dnd, type NodeView, type Outcome } from '../shared/protocol.js';
+import { dndActive, EFFORTS, finished, ISOLATIONS, NODE_KINDS, ROLES, type ArchivedNode, type Diff, type Dnd, type NodeView, type Outcome, type PrStatus } from '../shared/protocol.js';
 import { updateLine, type Updater } from './update.js';
 import { fmtUsd, subtreeSpend } from '../shared/spend.js';
 import { treeOrder } from '../shared/tree.js';
@@ -59,7 +59,16 @@ function summarize(v: NodeView, now: number, all: NodeView[]) {
     spentUsd: v.spentUsd, ...(v.spentIncomplete ? { spentIncomplete: true } : {}),
     subtreeSpentUsd: tree.usd, ...(tree.incomplete ? { subtreeSpentIncomplete: true } : {}),
     worktree: v.worktree && worktreeSummary(v),
+    pr: v.pr,
   };
+}
+
+const REVIEW_TEXT = { approved: 'approved', changes: 'changes requested', required: 'review required' } as const;
+
+/** `PR #81 open checks:failing(lint, test) approved` for the tree line. */
+export function prText(pr: PrStatus): string {
+  const failing = pr.failing?.length ? `(${pr.failing.map((c) => c.name).join(', ')})` : '';
+  return [`PR #${pr.number} ${pr.state}`, pr.checks !== 'none' && `checks:${pr.checks}${failing}`, pr.review && REVIEW_TEXT[pr.review]].filter(Boolean).join(' ');
 }
 
 function worktreeSummary(v: NodeView) {
@@ -87,7 +96,7 @@ function tree(nodes: ReturnType<typeof summarize>[]): string {
     // The verdict only: the parent's notice already carried the excerpt, and read "outcome" gives the whole report.
     const reported = n.outcome && `reported ${n.outcome.outcome}${n.outcome.gate ? ` (gate ${n.outcome.gate})` : ''}`;
     const extra = [...n.flags, n.activity, n.gate === 'running' && 'gate running', reported].filter(Boolean).join(', ');
-    const branch = n.worktree ? ` ${branchText(n.worktree)}` : '';
+    const branch = (n.worktree ? ` ${branchText(n.worktree)}` : '') + (n.pr ? ` ${prText(n.pr)}` : '');
     const kind = n.kind === 'agent' && n.harness ? `agent ${n.harness}` : n.kind;
     const pad = '  '.repeat(depth);
     // An idle or waiting node that has not reported may be asking something: show the start of its last message.
@@ -266,7 +275,7 @@ const spawned = new Map<string, { args: string; result: unknown; at: number }>()
 const tools = {
   list_nodes: tool(
     'List nodes',
-    `List the nodes you can see (yourself, ancestors, siblings, descendants) as an indented tree, after a line of your Claude account's usage (5-hour and 7-day windows, shared by every node in the account). States: working, waiting, blocked, done, unknown, none; armed (waiting on spawn dependencies) and queued (waiting on daemon.maxWorking), with the reason as activity. Flags: errored, interrupted, exited, stale, stalled (working with no hook event for limits.stallMinutes). "reported <verdict>" follows report_outcome; the full report is in read what "outcome". [agent X] names the harness. Spend is the node's own, then "tree" with descendants; a trailing +, as in $0.12+, marks a lower bound because some usage had no price. A node with its own worktree shows ⎇ branch from base, ↑ commits not in base, ↓ base commits not on the branch, dirty (uncommitted files), merged, and conflicts:N (files that would conflict with base). Use it to find node ids for send, read or close.`,
+    `List the nodes you can see (yourself, ancestors, siblings, descendants) as an indented tree, after a line of your Claude account's usage (5-hour and 7-day windows, shared by every node in the account). States: working, waiting, blocked, done, unknown, none; armed (waiting on spawn dependencies) and queued (waiting on daemon.maxWorking), with the reason as activity. Flags: errored, interrupted, exited, stale, stalled (working with no hook event for limits.stallMinutes). "reported <verdict>" follows report_outcome; the full report is in read what "outcome". [agent X] names the harness. Spend is the node's own, then "tree" with descendants; a trailing +, as in $0.12+, marks a lower bound because some usage had no price. A node with its own worktree shows ⎇ branch from base, ↑ commits not in base, ↓ base commits not on the branch, dirty (uncommitted files), merged, and conflicts:N (files that would conflict with base). A node whose branch is pushed to GitHub with a pull request shows PR #N, its state (open, draft, merged, closed), checks:passing/failing/pending with the failing checks' names, and the review decision. Use it to find node ids for send, read or close.`,
     {},
     async (c) => {
       const all = c.manager.list();

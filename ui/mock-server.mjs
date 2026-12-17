@@ -91,6 +91,15 @@ add('dc-b', 'dc', 'build', '/Users/scott/code/dotcms-core', 'terminal', { ago: 3
 // Session 3: scratch work, idle.
 add('sc', null, 'scratch', '/tmp/scratch', 'claude', { ...HAIKU, state: 'done', ago: 3 * 3600_000, contextPct: 9, contextTokens: 18_000, contextWindow: 200_000, costUsd: 0.02, lastAssistantMessage: 'Done: wrote /tmp/scratch/out.csv with 120 rows.' });
 
+// Pull requests: "tiller"'s task branch is open, approved and passing; "diff view" fails two checks; dotcms-core is a draft
+// whose checks run. "worktree gone" has none. Refresh re-stamps the read time; Send failing checks logs the message.
+const GH = 'https://github.com/swicken/tiller';
+const prOf = (id, branch, p) => { nodes.get(id).pr = { url: `${GH}/pull/${p.number}`, branch, state: 'open', checks: 'passing', at: now - 2 * MIN, ...p }; };
+prOf('tl', 'tl/phase1', { number: 83, title: 'Phase 1: usage limits, budgets, PR status and status explanations', review: 'approved' });
+prOf('tl-feat', 'tl/tl-feat', { number: 84, title: 'Diff view for worktree nodes', checks: 'failing', review: 'changes',
+  failing: [{ name: 'Validate on macOS', url: `${GH}/actions/runs/40425730329/job/121930886674` }, { name: 'ci/lint', url: 'https://ci.example.com/lint/1' }] });
+prOf('dc', 'feat/push-publish', { number: 3312, url: 'https://github.com/dotCMS/core/pull/3312', title: 'Push publishing: retry failed bundles', state: 'draft', checks: 'pending', review: 'required' });
+
 // Agora sessions, set only when the bus is present.
 if (agora) Object.entries({
   tl: { onBus: true, alias: 'swicken/kay', item: 'github-intake', idle: false, queued: 0, ...(agora?.lead?.nodeId === 'tl' && { lead: true }) },
@@ -412,6 +421,11 @@ wss.on('connection', (ws) => {
       case 'mute': if (n) { n.muted = m.muted || undefined; broadcast({ t: 'node', node: n }); } break;
       case 'dnd': dnd = m.on ? { on: true, ...(m.minutes && { until: Date.now() + m.minutes * MIN }) } : { on: false }; broadcast({ t: 'dnd', ...dnd }); break;
       case 'sessionOrder': sessionOrder = m.ids; broadcast({ t: 'sessionOrder', ids: sessionOrder }); break;
+      case 'prRefresh': if (n?.pr) { n.pr = { ...n.pr, at: Date.now() }; broadcast({ t: 'node', node: n }); } break;
+      case 'prFix':
+        if (n?.pr?.checks !== 'failing') send({ t: 'error', message: `Failing checks not sent: ${n?.pr ? `PR #${n.pr.number} has no failing checks` : 'no pull request found for this node\'s branch'}`, id: m.id });
+        else { console.log(`failing checks to ${m.id}: ${n.pr.failing.map((c) => c.name).join(', ')}`); send({ t: 'sent', id: m.id, result: { outcome: 'queued', retryable: false, messageId: `m-${Date.now()}` } }); }
+        break;
       case 'send': console.log(`send to ${m.id}:\n${m.text}`); send({ t: 'sent', id: m.id, result: { outcome: 'queued', retryable: false, messageId: `m-${Date.now()}` } }); break;
     }
   });
