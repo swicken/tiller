@@ -26,6 +26,20 @@ describe('explainText', () => {
     expect(text).toContain('It has not reported an outcome.');
   });
 
+  it('strips control and format characters from agent-supplied text, keeping the layout\'s newlines', () => {
+    const text = explainText({
+      ...base, title: 'evil\x1b]0;pwned\x07', activity: 'Bash: \x1b[2Jclear', statusLine: { text: 'ok\u202etxt', at: now },
+      events: [{ at: now, name: 'PreToolUse\x1b[1m', tool: 'mcp\x9b31m' }],
+      messages: { pending: [{ messageId: 'm-1', from: 'n-0\x1b[0m', text: 'hi\x1b[31m red\u200b', via: 'inbox' }], receipts: [] },
+      outcome: { outcome: 'failed', summary: 'bad\x1bc reset', at: now },
+    }, now);
+    expect(text).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u200b\u202e]/);
+    expect(text).toContain('n-1 "evil]0;pwned" is a Claude node.');
+    expect(text).toContain('Current activity: Bash: [2Jclear.');
+    expect(text).toContain('m-1 from n-0[0m');
+    expect(text.split('\n\n').length).toBeGreaterThan(3); // paragraphs survive
+  });
+
   it('explains a stalled node', () => {
     const text = explainText({ ...base, changedAt: now - 12 * min, stall: { limitMinutes: 5, quietMs: 12 * min, stalled: true } }, now);
     expect(text).toContain('It is flagged stalled: its status has not changed for 12m, past the limit of 5 minutes (limits.stallMinutes).');

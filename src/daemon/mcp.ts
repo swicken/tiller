@@ -38,7 +38,7 @@ const IDEMPOTENCY_MS = 24 * 3600_000;
  * and invisible format characters go, and it is cut to STATUS_LINE_MAX characters. Empty means clear.
  */
 export function cleanStatusLine(text: string): string {
-  const one = text.replace(/[\s\u2028\u2029]+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
+  const one = text.replace(/\s/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').replace(/ {2,}/g, ' ').trim();
   const chars = [...one]; // by code point, so a cut never splits a surrogate pair
   return chars.length > STATUS_LINE_MAX ? `${chars.slice(0, STATUS_LINE_MAX - 1).join('').trimEnd()}…` : one;
 }

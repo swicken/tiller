@@ -662,6 +662,7 @@ describe('mcp api', () => {
     // Newlines and tabs become spaces; the escape and the bidi override go; the visible rest stays as text, not markup.
     expect(r.body).toMatchObject({ text: 'Status set: running the [2Kfocused tests', data: { ok: true, text: 'running the [2Kfocused tests' } });
     expect(manager.view(id)!.statusLine).toEqual({ text: 'running the [2Kfocused tests', at: expect.any(Number) });
+    expect((await api('set_status', { text: 'a \u200b b' }, id, tok)).body.data.text).toBe('a b'); // no double space where a format character was
     const long = (await api('set_status', { text: `<b>${'é'.repeat(200)}</b>` }, id, tok)).body.data.text as string;
     expect([...long]).toHaveLength(120);
     expect(long.startsWith('<b>é')).toBe(true);

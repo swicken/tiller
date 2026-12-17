@@ -1413,8 +1413,10 @@ export class NodeManager extends EventEmitter {
   private async watchTrust(id: string, s: PtySession, cwd: string, claudeConfigDir: string | undefined): Promise<void> {
     const auto = trustPolicy(cwd, readClaudeJson(claudeConfigDir)) === 'auto';
     const watched = this.runtimes.get(id);
-    if (watched) watched.trustWatchSince = Date.now();
-    try { await this.trustLoop(id, s, auto); } finally { if (watched) watched.trustWatchSince = undefined; }
+    const since = Date.now();
+    if (watched) watched.trustWatchSince = since;
+    // A relaunch may have started its own watch meanwhile: leave its marker alone.
+    try { await this.trustLoop(id, s, auto); } finally { if (watched?.trustWatchSince === since) watched.trustWatchSince = undefined; }
   }
 
   private async trustLoop(id: string, s: PtySession, auto: boolean): Promise<void> {

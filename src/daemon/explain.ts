@@ -109,8 +109,18 @@ function messageLines(e: Explanation, now: number): string[] {
   return out;
 }
 
+/**
+ * Control and invisible format characters other than the layout's newlines. Titles, activity, message bodies and
+ * summaries come from agents, and an escape sequence among them would run in the terminal of whoever reads the report.
+ */
+const UNSAFE = /(?!\n)[\p{Cc}\p{Cf}]/gu;
+
 /** The report for a person: one paragraph per topic, plain sentences. */
 export function explainText(e: Explanation, now = Date.now()): string {
+  return report(e, now).replace(UNSAFE, '');
+}
+
+function report(e: Explanation, now: number): string {
   const kind = e.kind === 'agent' && e.harness ? `${e.harness} agent` : e.kind === 'claude' ? 'Claude node' : `${e.kind} node`;
   const sections: string[][] = [[`${e.id} "${e.title}" is a ${kind}.`, stateReason(e, now)]];
   if (e.statusLine) sections[0].push(`Its own status line, set ${ago(now, e.statusLine.at)}: ${e.statusLine.text}`);
