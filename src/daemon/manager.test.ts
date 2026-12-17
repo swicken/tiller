@@ -256,7 +256,9 @@ describe('NodeManager restart', () => {
     const root = (await m.spawn({ kind: 'terminal', title: 'root', cwd: tmpdir() }));
     const kid = (await m.spawn({ kind: 'terminal', title: 'kid', cwd: tmpdir(), parentId: root.id }));
     const pid = m.session(root.id)!.pid;
+    m.setStatusLine(root.id, 'halfway through the old session');
     expect(m.restart(root.id)).toEqual({ ok: true });
+    expect(m.view(root.id)!.statusLine).toBeUndefined(); // the fresh session did not write it
     expect(m.session(root.id)!.pid).not.toBe(pid);
     expect(m.view(root.id)).toMatchObject({ id: root.id, parentId: null, title: 'root', status: { activity: 'restarting' } });
     expect(m.view(kid.id)!.parentId).toBe(root.id);

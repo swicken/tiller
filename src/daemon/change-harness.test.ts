@@ -68,7 +68,9 @@ it('changes Claude → Codex → Pi → Claude with fresh IDs, defaults and read
   for (const target of ['codex', 'pi', 'claude'] as const) {
     const old = persist(id, `answer from ${manager.view(id)!.harness}`); history.push(old);
     const oldToken = manager.tokenFor(id), oldTokenPath = manager.session(id) as unknown as FakeSession;
+    manager.setStatusLine(id, `working in ${manager.view(id)!.harness}`);
     expect(await change(id, target)).toEqual({ ok: true });
+    expect(manager.view(id)!.statusLine).toBeUndefined(); // the new session did not write it
     expect(manager.view(id)).toMatchObject({ ...identity, harness: target, kind: 'agent' });
     expect(manager.registry.get(child.id)?.parentId).toBe(id);
     expect(manager.view(id)!.sessionId).not.toBe(old.sessionId);

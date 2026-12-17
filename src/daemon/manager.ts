@@ -692,7 +692,7 @@ export class NodeManager extends EventEmitter {
     const sessionId = isAgentKind(rec.kind) ? randomUUID() : undefined;
     const transcriptPath = isAgentKind(rec.kind) && adapterFor(rec).id !== 'claude' && rec.transcriptPath && sessionId
       ? join(dirname(rec.transcriptPath), `${sessionId}.jsonl`) : undefined;
-    this.registry.update(id, { ...fresh, sessionId, transcriptPath, previousSessions, ...(rec.sessionHistory ? { sessionHistory } : {}) });
+    this.registry.update(id, { ...fresh, sessionId, transcriptPath, previousSessions, statusLine: undefined, ...(rec.sessionHistory ? { sessionHistory } : {}) });
     rt.status = { state: initialState(rec.kind), activity: 'restarting', changedAt: Date.now() };
     try {
       this.writeFiles(id);
@@ -764,7 +764,7 @@ export class NodeManager extends EventEmitter {
       this.registry.update(id, { kind: 'agent', harness, sessionId, transcriptPath: undefined,
         previousSessions: sessionChain(rec), sessionHistory,
         credentialGeneration: randomUUID(), model: defaults.model, effort: defaults.effort, explicit: [], permissionMode: undefined, preset: undefined,
-        forkSession: undefined, lastCost: undefined });
+        forkSession: undefined, lastCost: undefined, statusLine: undefined });
       clearTimeout(rt.interruptTimer);
       rt.lastHookAt = rt.turnStart = rt.lastCostEvent = undefined;
       rt.starting = false;
