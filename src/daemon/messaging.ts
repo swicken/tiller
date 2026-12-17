@@ -690,7 +690,9 @@ export function startNotices(m: Mgr): void {
         + `Send the worker a rebase instruction: rebase ${g.branch} onto ${g.base} (or merge ${g.base} into it), resolve, commit.`);
     }
     if (exited) notice(v, 'exited');
-    else if (state === 'done' && errored) {
+    else if (state === 'done' && errored && v.limit) { // the daemon resumes it (limits.ts); the parent hears only when it will not
+      if (v.limit.resumeAt === undefined) notice(v, v.limit.kind === 'usage' ? 'usage-limit' : 'throttled');
+    } else if (state === 'done' && errored) {
       const at = retried.get(v.id);
       if (at === undefined) {
         retried.set(v.id, v.status.changedAt);

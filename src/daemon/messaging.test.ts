@@ -760,6 +760,21 @@ describe('station notices', () => {
     expect(pasted()).toHaveLength(1);
   });
 
+  it('leaves a child stopped on a usage limit to the daemon\'s resume, and tells the parent only when none is scheduled', async () => {
+    startNotices(m.mgr);
+    const pasted = () => m.sessions.get('p')!.pasted, child = () => m.sessions.get('a')!.pasted;
+    m.nodes.get('a')!.limit = { kind: 'usage', resumes: 0, resumeAt: Date.now() + 60_000 };
+    m.set('a', { state: 'done', errored: true, doneSource: 'stop', changedAt: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect([child(), pasted()]).toEqual([[], []]); // no immediate "continue": it would hit the limit again
+    m.nodes.get('a')!.limit = { kind: 'throttle', resumes: 4, gaveUp: true };
+    m.set('a', { state: 'done', errored: true, doneSource: 'stop', changedAt: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(child()).toEqual([]);
+    expect(pasted()).toHaveLength(1);
+    expect(pasted()[0]).toMatch(/\nfrom: tiller \(child a "T-a" stopped: throttled\)\n/);
+  });
+
   it('tells the parent of the turn error when the queued "continue" message expires', async () => {
     startNotices(m.mgr);
     inbox(m.mgr, 'a'); // a's mod is live, so the retry message queues in its inbox

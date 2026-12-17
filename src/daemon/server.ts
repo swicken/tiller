@@ -261,8 +261,11 @@ export async function startServer(manager: NodeManager, opts: { port?: number } 
       case 'detach': c.attached.delete(m.id); c.stalled.delete(m.id); return;
       case 'input': {
         const shellOf = shellNodeId(m.id);
-        if (shellOf === undefined) manager.input(m.id, m.data, m.binary);
-        else manager.shells.input(shellOf, m.data, m.binary);
+        if (shellOf === undefined) {
+          // Typing or a lone Esc hands the node back to the human; escape sequences (focus, mouse, terminal replies, arrows) do not.
+          if (!(m.data.length > 1 && m.data.startsWith('\x1b'))) manager.limits.onHumanInput(m.id);
+          manager.input(m.id, m.data, m.binary);
+        } else manager.shells.input(shellOf, m.data, m.binary);
         return;
       }
       case 'resize': {

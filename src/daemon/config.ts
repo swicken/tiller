@@ -132,12 +132,14 @@ export const ConfigFile = z.object({
    * Guardrails for unattended agents; the human is exempt from the spawn caps. maxDepth: levels below the root a spawned node
    * may sit at (a root is level 0). maxChildren: live children per node. stallMinutes: a working node with no hook event
    * this long gets a notice to its parent. maxMessagesPer10Min: messages one sender may send one target in 10 minutes.
+   * autoResume: a Claude node stopped by a usage limit or an API throttle is told to continue once the limit resets.
    */
   limits: z.object({
     maxDepth: z.number().int().nonnegative().optional(),
     maxChildren: z.number().int().nonnegative().optional(),
     stallMinutes: z.number().positive().optional(),
     maxMessagesPer10Min: z.number().int().positive().optional(),
+    autoResume: z.boolean().optional(),
   }).strict().optional(),
   /**
    * Home file only. Agora, the team bus (docs/agora.md). enabled: "auto" (or "on", true) uses it when the `agora` CLI is on
@@ -184,7 +186,7 @@ export const DEFAULTS = {
   'daemon.resumeOnStart': true, 'daemon.resumeMaxAgeDays': 3, 'daemon.sessionsKeepDays': 14, 'daemon.digestAfterMinutes': 10, 'daemon.maxLiveNodes': 20, 'daemon.maxWorking': 0, 'daemon.prStatus': true, 'daemon.prPollMinutes': 3,
   'notifications.kinds.needsYou': 'sound', 'notifications.kinds.errored': 'silent', 'notifications.kinds.done': 'banner', 'notifications.kinds.exited': 'silent', 'notifications.kinds.approval': 'sound',
   'notifications.treeDoneSummary': true, 'notifications.quietHours': undefined,
-  'limits.maxDepth': 3, 'limits.maxChildren': 8, 'limits.stallMinutes': 5, 'limits.maxMessagesPer10Min': 20,
+  'limits.maxDepth': 3, 'limits.maxChildren': 8, 'limits.stallMinutes': 5, 'limits.maxMessagesPer10Min': 20, 'limits.autoResume': true,
   'agora.enabled': 'auto', 'agora.pollSeconds': 5, 'agora.lead': false,
 } satisfies Flat;
 

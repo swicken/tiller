@@ -46,7 +46,8 @@ const GATE_REPLY_MS = 30_000;
 
 function flags(v: NodeView): string[] {
   const s = v.status;
-  return (['errored', 'interrupted', 'exited', 'stale', 'stalled'] as const).filter((f) => s[f]);
+  const limit = v.limit && !['working', 'waiting', 'blocked'].includes(s.state) ? [v.limit.kind === 'usage' ? 'usage-limit' : 'throttled'] : [];
+  return [...(['errored', 'interrupted', 'exited', 'stale', 'stalled'] as const).filter((f) => s[f]), ...limit];
 }
 
 function summarize(v: NodeView, now: number, all: NodeView[]) {
@@ -275,7 +276,7 @@ const spawned = new Map<string, { args: string; result: unknown; at: number }>()
 const tools = {
   list_nodes: tool(
     'List nodes',
-    `List the nodes you can see (yourself, ancestors, siblings, descendants) as an indented tree, after a line of your Claude account's usage (5-hour and 7-day windows, shared by every node in the account). States: working, waiting, blocked, done, unknown, none; armed (waiting on spawn dependencies) and queued (waiting on daemon.maxWorking), with the reason as activity. Flags: errored, interrupted, exited, stale, stalled (working with no hook event for limits.stallMinutes). "reported <verdict>" follows report_outcome; the full report is in read what "outcome". [agent X] names the harness. Spend is the node's own, then "tree" with descendants; a trailing +, as in $0.12+, marks a lower bound because some usage had no price. A node with its own worktree shows ⎇ branch from base, ↑ commits not in base, ↓ base commits not on the branch, dirty (uncommitted files), merged, and conflicts:N (files that would conflict with base). A node whose branch is pushed to GitHub with a pull request shows PR #N, its state (open, draft, merged, closed), checks:passing/failing/pending with the failing checks' names, and the review decision. Use it to find node ids for send, read or close.`,
+    `List the nodes you can see (yourself, ancestors, siblings, descendants) as an indented tree, after a line of your Claude account's usage (5-hour and 7-day windows, shared by every node in the account). States: working, waiting, blocked, done, unknown, none; armed (waiting on spawn dependencies) and queued (waiting on daemon.maxWorking), with the reason as activity. Flags: errored, interrupted, exited, stale, stalled (working with no hook event for limits.stallMinutes), usage-limit and throttled (the turn stopped on Claude's usage limit or an overloaded API; activity says when the daemon resumes it). "reported <verdict>" follows report_outcome; the full report is in read what "outcome". [agent X] names the harness. Spend is the node's own, then "tree" with descendants; a trailing +, as in $0.12+, marks a lower bound because some usage had no price. A node with its own worktree shows ⎇ branch from base, ↑ commits not in base, ↓ base commits not on the branch, dirty (uncommitted files), merged, and conflicts:N (files that would conflict with base). A node whose branch is pushed to GitHub with a pull request shows PR #N, its state (open, draft, merged, closed), checks:passing/failing/pending with the failing checks' names, and the review decision. Use it to find node ids for send, read or close.`,
     {},
     async (c) => {
       const all = c.manager.list();

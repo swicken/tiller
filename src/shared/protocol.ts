@@ -220,7 +220,16 @@ export interface NodeRecord {
   forkSession?: string;
   /** The archived node whose session this one continues (followup). */
   followupOf?: string;
+  /** Set while the node's last turn ended on a usage limit or an API throttle; see src/daemon/limits.ts. Persisted so a pending resume survives a restart. */
+  limit?: NodeLimit;
 }
+
+/**
+ * Why a Claude node's turn stopped on an API limit. usage: the plan's usage limit; throttle: a 429 or an overloaded/server
+ * error. resumes: continue messages the daemon has sent in this episode. resumeAt: when the next one is due (ms); absent
+ * when none is (automatic resume off, or it gave up). resetsAt: the usage limit's reset, when known.
+ */
+export interface NodeLimit { kind: 'usage' | 'throttle'; resumes: number; resetsAt?: number; resumeAt?: number; gaveUp?: boolean }
 
 /** Do not disturb: while on (and before `until`, when set) the daemon sends no OS notifications. Not persisted. */
 export interface Dnd { on: boolean; until?: number }
