@@ -631,7 +631,7 @@ describe('mcp api', () => {
     const id = (await spawnT('mcp-caller')).body.data.nodeId as string;
     const human = await connect('human', admin);
     const humanTools = (await human.listTools()).tools;
-    expect(humanTools.map((t) => t.name).sort()).toEqual(['change_harness', 'close', 'diff', 'dnd', 'drain', 'followup', 'history', 'list_nodes', 'merge', 'message_status', 'mute', 'notify_when', 'prune', 'read', 'rename', 'report_outcome', 'restart', 'resume', 'select', 'send', 'sessions_clean', 'shutdown', 'spawn', 'suggest_command', 'transcript', 'update', 'withdraw', 'worktrees', 'write']);
+    expect(humanTools.map((t) => t.name).sort()).toEqual(['change_harness', 'close', 'diff', 'dnd', 'drain', 'explain', 'followup', 'history', 'list_nodes', 'merge', 'message_status', 'mute', 'notify_when', 'prune', 'read', 'rename', 'report_outcome', 'restart', 'resume', 'select', 'send', 'sessions_clean', 'set_status', 'shutdown', 'spawn', 'suggest_command', 'transcript', 'update', 'withdraw', 'worktrees', 'write']);
     expect(Object.fromEntries(humanTools.map((t) => [t.name, t.title]))).toMatchObject({
       send: 'Send message', spawn: 'Start node', notify_when: 'Watch node completion', read: 'Read node output',
       history: 'List past agents', followup: 'Continue past agent', merge: 'Merge node changes',
@@ -639,7 +639,7 @@ describe('mcp api', () => {
     await human.close();
     const client = await connect(id, manager.tokenFor(id));
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(['close', 'diff', 'history', 'list_nodes', 'merge', 'message_status', 'notify_when', 'read', 'rename', 'report_outcome', 'send', 'spawn', 'suggest_command', 'withdraw', 'write']);
+    expect(tools.map((t) => t.name).sort()).toEqual(['close', 'diff', 'explain', 'history', 'list_nodes', 'merge', 'message_status', 'notify_when', 'read', 'rename', 'report_outcome', 'send', 'set_status', 'spawn', 'suggest_command', 'withdraw', 'write']);
     expect(tools.find((t) => t.name === 'spawn')!.inputSchema.required).toEqual(['title']); // kind and cwd default to the caller's
     expect(Object.fromEntries(tools.map((t) => [t.name, t.title]))).toMatchObject({
       notify_when: 'Watch node completion', read: 'Read node output', history: 'List past agents',
@@ -653,6 +653,58 @@ describe('mcp api', () => {
     expect(list.content[0].text).toMatch(/^usage/);
     expect(list.content[0].text).toContain(`- ${id} "mcp-caller" [terminal] none (reported succeeded) `);
     await client.close();
+  });
+
+  it('set_status stores one cleaned, capped line on the caller\'s node, persists it and lists it', async () => {
+    const id = (await spawnT('statused')).body.data.nodeId as string;
+    const tok = manager.tokenFor(id);
+    const r = await api('set_status', { text: '  running\nthe \x1b[2Kfocused\u202e tests\t' }, id, tok);
+    // Newlines and tabs become spaces; the escape and the bidi override go; the visible rest stays as text, not markup.
+    expect(r.body).toMatchObject({ text: 'Status set: running the [2Kfocused tests', data: { ok: true, text: 'running the [2Kfocused tests' } });
+    expect(manager.view(id)!.statusLine).toEqual({ text: 'running the [2Kfocused tests', at: expect.any(Number) });
+    const long = (await api('set_status', { text: `<b>${'é'.repeat(200)}</b>` }, id, tok)).body.data.text as string;
+    expect([...long]).toHaveLength(120);
+    expect(long.startsWith('<b>é')).toBe(true);
+    expect(long.endsWith('…')).toBe(true);
+    await api('set_status', { text: 'waiting for review' }, id, tok);
+    manager.registry.flush();
+    const { NodeRegistry } = await import('./nodes.js');
+    const reloaded = new NodeRegistry(join(home, 'state.json')); reloaded.load();
+    expect(reloaded.get(id)!.statusLine).toMatchObject({ text: 'waiting for review' });
+    const listed = (await api('list_nodes', {})).body;
+    expect(listed.data.find((n: { id: string }) => n.id === id).statusLine).toBe('waiting for review');
+    expect(listed.text).toMatch(new RegExp(`- ${id} "statused" .*\\n\\s+status: waiting for review`));
+    expect((await api('set_status', { text: ' \n ' }, id, tok)).body.text).toBe('Status cleared.');
+    expect(manager.view(id)!.statusLine).toBeUndefined();
+    expect((await api('list_nodes', {})).body.data.find((n: { id: string }) => n.id === id).statusLine).toBeUndefined();
+    expect((await api('set_status', { text: 'x'.repeat(2001) }, id, tok)).status).toBe(400);
+    expect((await api('set_status', { text: 'hi' })).body.error).toMatch(/only for agent nodes/);
+  });
+
+  it('explain reports state, hook events, stall timer and waiting messages, within the caller\'s scope', async () => {
+    const p = (await spawnT('explain parent')).body.data.nodeId as string;
+    const ptok = manager.tokenFor(p);
+    const c = (await spawnT('explain child', p, ptok)).body.data.nodeId as string;
+    manager.registry.update(c, { kind: 'claude' });
+    manager.applyHook(c, { hook_event_name: 'UserPromptSubmit' });
+    manager.applyHook(c, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' } });
+    inbox(manager, c); // its plugin polls, so the message waits in its inbox
+    expect((await api('send', { nodeId: c, text: 'please also run lint' }, p, ptok)).body.data.outcome).toBe('queued');
+    const r = await api('explain', { nodeId: c }, p, ptok);
+    expect(r.status).toBe(200);
+    expect(r.body.data).toMatchObject({ id: c, state: 'working', activity: 'Bash: npm test', stall: { limitMinutes: 5, stalled: false },
+      events: [{ name: 'UserPromptSubmit' }, { name: 'PreToolUse', tool: 'Bash' }], messages: { pending: [{ text: 'please also run lint', via: 'inbox' }], modPolledAt: expect.any(Number) } }); // the body, not its frame
+    expect(r.body.text).toContain('It is working since');
+    expect(r.body.text).toContain('Current activity: Bash: npm test.');
+    expect(r.body.text).toMatch(/PreToolUse Bash/);
+    expect(r.body.text).toContain('1 message is waiting for it; a queued message is delivered once it is idle after a normal turn end, and it is working now');
+    // Another tree's node is out of an agent's scope; the human sees every node.
+    const other = (await spawnT('explain stranger')).body.data.nodeId as string;
+    expect((await api('explain', { nodeId: other }, p, ptok)).body.error).toMatch(/outside your lineage/);
+    expect((await api('explain', { nodeId: other })).status).toBe(200);
+    expect((await api('explain', { nodeId: 'n-nope' })).body.error).toBe('no such node: n-nope');
+    await manager.close(p, true);
+    await manager.close(other, true);
   });
 
   it('suggest_command stores one validated line on the caller\'s own node, replacing the last', async () => {

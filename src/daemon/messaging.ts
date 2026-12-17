@@ -560,6 +560,33 @@ export function messageStatus(m: Mgr, caller: string, messageId: string): SendRe
   return r && (r.from === caller || caller === HUMAN) ? r.result : undefined;
 }
 
+/** A message to a node as tl explain shows it: still waiting (`queued`), or its settled receipt. */
+export interface PendingMessage { messageId: string; from: string; text: string; enqueuedAt?: number; claimed?: boolean; steer?: boolean; via: 'inbox' | 'paste' }
+export interface MessageReceipt { messageId: string; from: string; at: number; result: SendResult }
+
+/**
+ * For tl explain: the messages waiting for `id` (its plugin's inbox, or the paste queue for a node without one), the
+ * receipts of messages sent to it in the last hour, newest first, and when its plugin last polled the inbox.
+ */
+/** The body of a framed message (frame's inverse); the text unchanged when it is not framed. */
+function unframe(text: string): string {
+  const lines = text.split('\n'), nonce = /^--- TL MESSAGE (\S+) ---$/.exec(lines[0])?.[1];
+  if (!nonce || lines.at(-1) !== `--- END TL MESSAGE ${nonce} ---`) return text;
+  const body = lines.slice(3, -1);
+  return (body[0] === STEER_LINE ? body.slice(1) : body).join('\n');
+}
+
+export function messagesFor(m: Mgr, id: string): { pending: PendingMessage[]; receipts: MessageReceipt[]; modPolledAt?: number } {
+  const s = stateOf(m);
+  const pending: PendingMessage[] = [
+    ...(s.inbox.get(id) ?? []).map((i) => ({ messageId: i.msg.id, from: i.msg.from, text: unframe(i.msg.text), enqueuedAt: i.since ?? i.msg.enqueuedAt, ...(i.claimed ? { claimed: true } : {}), ...(i.msg.steer ? { steer: true } : {}), via: 'inbox' as const })),
+    ...(s.queues.get(id) ?? []).map((e) => ({ messageId: e.id, from: e.label, text: e.text, ...(e.steer ? { steer: true } : {}), via: 'paste' as const })),
+  ];
+  const receipts = [...s.status].filter(([, st]) => st.to === id && st.result.outcome !== 'queued')
+    .map(([messageId, st]) => ({ messageId, from: st.from, at: st.at, result: st.result })).sort((a, b) => b.at - a.at);
+  return { pending, receipts, modPolledAt: s.seen.get(id) };
+}
+
 /** PLAN §6. Resolves once the message is delivered, stalled, refused or queued. */
 export async function deliver(m: Mgr, fromId: string, toId: string, text: string, opts: DeliverOpts = {}): Promise<SendResult> {
   const s = stateOf(m);

@@ -70,6 +70,10 @@ The daemon writes two built-in presets into `~/.tiller/agents/` on start. It rew
 
 An agent's spawn is refused when the new node would sit more than `limits.maxDepth` levels below its root, when its parent already has `limits.maxChildren` live children, or when `daemon.maxLiveNodes` nodes are live. The error names the limit and tells the agent to reuse an idle worker or close finished ones. The human's spawns are exempt.
 
+## set_status
+
+An agent says in one short line what it is doing now by calling `set_status` with `text`, for example "running the focused tests". The line shows under the node's title on its row in the app, as `status:` under the node in `list_nodes` (and `tl list`), and in the `statusLine` field of the CLI's `/api/list_nodes` data. It is kept in the node's record, so it survives a daemon restart, and stays until the agent sets another or clears it with an empty text. The daemon treats it as untrusted display text: each run of whitespace, newlines included, becomes one space, other control and invisible format characters are removed, and it is cut to 120 characters with a trailing ellipsis. The worker and orchestrator role prompts ask agents to set it at milestones. Every harness reaches the same MCP server, so Claude, Pi and Codex nodes all have the tool.
+
 ## report_outcome
 
 A worker ends its task by calling `report_outcome` with `succeeded` or `failed`, an optional `note`, and the structured fields `summary` (what it did), `changedFiles` (paths), `verified` (what it ran to check the work, and the result) and `openQuestions` (what is left for the parent to decide). The parent reads these with the `read` tool's `outcome` view (`tl read <id> outcome`) instead of reading the transcript, for a live or a closed node; `list_nodes` shows only the verdict; the app shows them in the last-message panel and on the exited card. The daemon tells the parent of every recorded outcome (see [messaging.md](messaging.md)).

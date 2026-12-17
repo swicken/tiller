@@ -10,7 +10,7 @@ Use the behavior references for current contracts and configuration:
 | Message delivery, steering and receipts | [messaging.md](messaging.md) |
 | Roles, task profiles, presets, outcomes and gates | [agent-roles.md](agent-roles.md) |
 | Worktree creation, merging and closing | [worktrees.md](worktrees.md) |
-| Session storage, event log, restart and resume | [sessions.md](sessions.md) |
+| Session storage, event log, `tl explain`, restart and resume | [sessions.md](sessions.md) |
 | Browser, macOS app and notifications | [frontends.md](frontends.md) |
 | Agora (team bus) integration: what shows, when it is on, config, spawn items (claim and release), cards | [agora.md](agora.md) |
 | Releases and updater | [releases.md](releases.md) |

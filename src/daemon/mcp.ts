@@ -7,13 +7,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { dndActive, EFFORTS, finished, ISOLATIONS, NODE_KINDS, ROLES, type ArchivedNode, type Diff, type Dnd, type NodeView, type Outcome } from '../shared/protocol.js';
+import { dndActive, EFFORTS, finished, ISOLATIONS, NODE_KINDS, ROLES, STATUS_LINE_MAX, type ArchivedNode, type Diff, type Dnd, type NodeView, type Outcome } from '../shared/protocol.js';
 import { updateLine, type Updater } from './update.js';
 import { fmtUsd, subtreeSpend } from '../shared/spend.js';
 import { treeOrder } from '../shared/tree.js';
 import { loadConfig, type Config } from './config.js';
 import { ADMIN_TOKEN_FILE } from './home.js';
 import { findArchived, history } from './archive.js';
+import { explain, explainText } from './explain.js';
 import type { NodeManager } from './manager.js';
 import { closeRefusal, queueMerge, type MergeResult, type WorktreeCheck, type WorktreeReport } from './worktree-lifecycle.js';
 import { MAX_PATCH_BYTES, MergeConflict } from './worktree.js';
@@ -30,6 +31,17 @@ const MAX_WRITE_CHARS = 2000;
  */
 const PRINTABLE_LINE = /^[^\p{Cc}\p{Cf}\u2028\u2029]*$/u; // empty passes: command has min(1), and an empty why means none
 const IDEMPOTENCY_MS = 24 * 3600_000;
+
+/**
+ * set_status text as one line of display text: each whitespace run (newlines included) becomes one space, other control
+ * and invisible format characters go, and it is cut to STATUS_LINE_MAX characters. Empty means clear.
+ */
+export function cleanStatusLine(text: string): string {
+  const one = text.replace(/[\s\u2028\u2029]+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
+  const chars = [...one]; // by code point, so a cut never splits a surrogate pair
+  return chars.length > STATUS_LINE_MAX ? `${chars.slice(0, STATUS_LINE_MAX - 1).join('').trimEnd()}…` : one;
+}
+
 const TRANSCRIPT_CAP = 200_000;
 const HISTORY_LINES = 50;
 /** Diff text an agent gets over MCP; /api (the CLI) keeps the full patch. */
@@ -52,7 +64,7 @@ function flags(v: NodeView): string[] {
 function summarize(v: NodeView, now: number, all: NodeView[]) {
   const tree = subtreeSpend(all, v.id);
   return {
-    id: v.id, parentId: v.parentId, title: v.title, kind: v.kind, ...(v.harness ? { harness: v.harness } : {}), ...(v.account ? { account: v.account } : {}), cwd: v.cwd, state: v.status.state, flags: flags(v), exited: !!v.status.exited, createdAt: v.createdAt,
+    id: v.id, parentId: v.parentId, title: v.title, ...(v.statusLine ? { statusLine: v.statusLine.text } : {}), kind: v.kind, ...(v.harness ? { harness: v.harness } : {}), ...(v.account ? { account: v.account } : {}), cwd: v.cwd, state: v.status.state, flags: flags(v), exited: !!v.status.exited, createdAt: v.createdAt,
     age: fmtAge(now - v.createdAt), activity: v.status.activity, lastAssistantMessage: v.status.lastAssistantMessage?.slice(0, PREVIEW_CHARS),
     outcome: v.outcome, gate: v.gate, preset: v.preset, profile: v.profile, role: v.role,
     model: v.status.model, effort: v.status.effort, contextPct: v.status.contextPct, contextTokens: v.status.contextTokens, contextWindow: v.status.contextWindow, costUsd: v.status.costUsd,
@@ -92,7 +104,8 @@ function tree(nodes: ReturnType<typeof summarize>[]): string {
     const pad = '  '.repeat(depth);
     // An idle or waiting node that has not reported may be asking something: show the start of its last message.
     const last = !n.outcome && ['waiting', 'blocked', 'done'].includes(n.state) && n.lastAssistantMessage?.replace(/\s+/g, ' ').trim();
-    return `${pad}- ${n.id} "${n.title}" [${kind}] ${n.state}${extra ? ` (${extra})` : ''} ${n.age}${modelInfo(n)}${branch}${last ? `\n${pad}    last: ${last}` : ''}`;
+    const status = n.statusLine ? `\n${pad}    status: ${n.statusLine}` : '';
+    return `${pad}- ${n.id} "${n.title}" [${kind}] ${n.state}${extra ? ` (${extra})` : ''} ${n.age}${modelInfo(n)}${branch}${status}${last ? `\n${pad}    last: ${last}` : ''}`;
   }).join('\n') || '(no nodes)';
 }
 
@@ -266,7 +279,7 @@ const spawned = new Map<string, { args: string; result: unknown; at: number }>()
 const tools = {
   list_nodes: tool(
     'List nodes',
-    `List the nodes you can see (yourself, ancestors, siblings, descendants) as an indented tree, after a line of your Claude account's usage (5-hour and 7-day windows, shared by every node in the account). States: working, waiting, blocked, done, unknown, none; armed (waiting on spawn dependencies) and queued (waiting on daemon.maxWorking), with the reason as activity. Flags: errored, interrupted, exited, stale, stalled (working with no hook event for limits.stallMinutes). "reported <verdict>" follows report_outcome; the full report is in read what "outcome". [agent X] names the harness. Spend is the node's own, then "tree" with descendants; a trailing +, as in $0.12+, marks a lower bound because some usage had no price. A node with its own worktree shows ⎇ branch from base, ↑ commits not in base, ↓ base commits not on the branch, dirty (uncommitted files), merged, and conflicts:N (files that would conflict with base). Use it to find node ids for send, read or close.`,
+    `List the nodes you can see (yourself, ancestors, siblings, descendants) as an indented tree, after a line of your Claude account's usage (5-hour and 7-day windows, shared by every node in the account). "status:" under a node is what it said it is doing (set_status). States: working, waiting, blocked, done, unknown, none; armed (waiting on spawn dependencies) and queued (waiting on daemon.maxWorking), with the reason as activity. Flags: errored, interrupted, exited, stale, stalled (working with no hook event for limits.stallMinutes). "reported <verdict>" follows report_outcome; the full report is in read what "outcome". [agent X] names the harness. Spend is the node's own, then "tree" with descendants; a trailing +, as in $0.12+, marks a lower bound because some usage had no price. A node with its own worktree shows ⎇ branch from base, ↑ commits not in base, ↓ base commits not on the branch, dirty (uncommitted files), merged, and conflicts:N (files that would conflict with base). Use it to find node ids for send, read or close.`,
     {},
     async (c) => {
       const all = c.manager.list();
@@ -668,6 +681,28 @@ isolation "worktree" (agent nodes; a repo with a commit; Claude also needs its o
       requireOwned(c, id, true);
       c.manager.rename(id, a.title);
       return { data: { ok: true } };
+    }),
+
+  set_status: tool(
+    'Set status line',
+    `Say in one short line what you are doing now (at most ${STATUS_LINE_MAX} characters; longer is cut), for example "running the focused tests" or "waiting for the reviewer". It shows on your row in the human's tree and in list_nodes, and stays until you set another or clear it with an empty text. Set it at milestones, not for every step. Newlines and control characters are removed.`,
+    { text: z.string().max(2000) },
+    async (c, a) => {
+      if (c.caller === HUMAN) throw new Error('set_status is only for agent nodes');
+      const text = cleanStatusLine(a.text);
+      c.manager.setStatusLine(c.caller, text);
+      return { text: text ? `Status set: ${text}` : 'Status cleared.', data: { ok: true, text } };
+    }),
+
+  explain: tool(
+    'Explain node state',
+    'Explain in plain sentences why a node (yourself, ancestors, siblings or descendants) shows its state: when the state changed and why, its recent hook events, the stall timer, messages waiting for it and recent delivery receipts, its completion gate, its outcome, the folder-trust watch and its worktree. Use it when a node looks stuck or a message seems undelivered.',
+    { ...nodeIdArg },
+    async (c, a) => {
+      const id = nodeId(a);
+      if (c.caller !== HUMAN) requireScope(c, id);
+      const e = explain(c.manager, id);
+      return { text: explainText(e), data: e };
     }),
 
   suggest_command: tool(

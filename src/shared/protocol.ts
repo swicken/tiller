@@ -220,7 +220,11 @@ export interface NodeRecord {
   forkSession?: string;
   /** The archived node whose session this one continues (followup). */
   followupOf?: string;
+  /** What the agent says it is doing now (set_status): one line of printable text, at most STATUS_LINE_MAX characters. Absent when cleared. */
+  statusLine?: { text: string; at: number };
 }
+
+export const STATUS_LINE_MAX = 120;
 
 /** Do not disturb: while on (and before `until`, when set) the daemon sends no OS notifications. Not persisted. */
 export interface Dnd { on: boolean; until?: number }

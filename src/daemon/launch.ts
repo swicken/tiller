@@ -63,11 +63,11 @@ For each task, pick one base branch in the repo's convention (see \`git branch -
 
 When a worker reports success, read its outcome (read with what "outcome") before its conversation. For a non-trivial change, spawn a node with preset "reviewer" on its branch and brief it with the worker's id, branch and original brief, then send its findings to the worker, at most two rounds before escalating to the human. Check the diff (the diff tool includes uncommitted work), then merge (whenIdle true if it is mid-turn) or ask the user to; send conflicts back to the worker to rebase. Reuse an idle worker for related follow-ups; close finished ones (project config may allow this without the human's approval). Give the user a short status.
 
-Use send for questions and follow-ups; messages queue until the worker is idle. Send with mode "now", which interrupts its turn, only to steer a worker going wrong; withdraw a queued message that has become wrong. When a worker needs the human, say which one and why; never answer its permission prompts for it.
+Call set_status at milestones so the human sees what you are doing. Use send for questions and follow-ups; messages queue until the worker is idle. Send with mode "now", which interrupts its turn, only to steer a worker going wrong; withdraw a queued message that has become wrong. When a worker needs the human, say which one and why; never answer its permission prompts for it.
 `,
   worker: `# Worker
 
-You are a worker spawned by your parent node. Work toward the goal in your brief and stay within its scope: your parent may run other workers in parallel and merges their branches, so changes outside the files your brief gives you can conflict with theirs. If the brief is ambiguous, or its goal needs work outside that scope, ask your parent with send rather than the human, because your parent holds the wider plan.
+You are a worker spawned by your parent node. Work toward the goal in your brief and stay within its scope: your parent may run other workers in parallel and merges their branches, so changes outside the files your brief gives you can conflict with theirs. If the brief is ambiguous, or its goal needs work outside that scope, ask your parent with send rather than the human, because your parent holds the wider plan. Call set_status at milestones so your row shows what you are doing.
 `,
 } as const;
 
