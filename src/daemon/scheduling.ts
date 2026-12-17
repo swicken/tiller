@@ -66,7 +66,7 @@ export function scheduleSoon(m: NodeManager): void {
 
 /**
  * Walk the armed and queued nodes in creation order: show what each waits on, tell the parent once when a failed
- * dependency blocks one, and launch each whose dependencies are met while daemon.maxWorking has room.
+ * dependency blocks one, and launch each whose dependencies are met while daemon.maxWorking has room and no spend cap holds it.
  */
 function schedule(m: NodeManager): void {
   if (m.stopped) return;
@@ -81,11 +81,14 @@ function schedule(m: NodeManager): void {
       if (blocked) blockedNotice(m, rec.id, blocked);
     }
     const max = (maxWorking ??= loadConfig(null, m.home).daemon.maxWorking);
-    let state: AgentState = 'armed', activity: string;
+    let state: AgentState = 'armed', activity: string, stop: string | undefined;
     if (unmet.length) activity = blocked ? `blocked by ${blocked}` : `after ${unmet.join(', ')}`;
     else if (isAgentKind(rec.kind) && m.draining) {
       state = 'queued';
       activity = 'queued: the daemon is waiting to restart';
+    } else if (isAgentKind(rec.kind) && (stop = m.capStop(rec.id))) {
+      state = 'queued';
+      activity = `queued: ${stop}`;
     } else if (isAgentKind(rec.kind) && !p.now && max > 0 && working >= max) {
       state = 'queued';
       activity = `queued: ${working} working, daemon.maxWorking ${max}`;

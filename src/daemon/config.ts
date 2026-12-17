@@ -1,5 +1,5 @@
 // Per-project settings: <cwd>/.tiller/config.json, then <home>/config.json, then built-in defaults. Read fresh on every call.
-// The `daemon` group, `claude.accounts` and `claude.account` come from the home file only. A project file may only make `approvals` stricter.
+// The `daemon` group, `claude.accounts` and `claude.account` come from the home file only. A project file may only make `approvals` and the spend caps stricter.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -129,12 +129,16 @@ export const ConfigFile = z.object({
    * Guardrails for unattended agents; the human is exempt from the spawn caps. maxDepth: levels below the root a spawned node
    * may sit at (a root is level 0). maxChildren: live children per node. stallMinutes: a working node with no hook event
    * this long gets a notice to its parent. maxMessagesPer10Min: messages one sender may send one target in 10 minutes.
+   * nodeCapUsd, treeCapUsd: spend caps in USD for one node and for a root with all its descendants (unset: none); at 80
+   * percent the parent (or the human) is warned, and at the cap the node or tree gets no new work until the human raises it.
    */
   limits: z.object({
     maxDepth: z.number().int().nonnegative().optional(),
     maxChildren: z.number().int().nonnegative().optional(),
     stallMinutes: z.number().positive().optional(),
     maxMessagesPer10Min: z.number().int().positive().optional(),
+    nodeCapUsd: z.number().positive().optional(),
+    treeCapUsd: z.number().positive().optional(),
   }).strict().optional(),
   /**
    * Home file only. Agora, the team bus (docs/agora.md). enabled: "auto" (or "on", true) uses it when the `agora` CLI is on
@@ -181,7 +185,7 @@ export const DEFAULTS = {
   'daemon.resumeOnStart': true, 'daemon.resumeMaxAgeDays': 3, 'daemon.sessionsKeepDays': 14, 'daemon.digestAfterMinutes': 10, 'daemon.maxLiveNodes': 20, 'daemon.maxWorking': 0,
   'notifications.kinds.needsYou': 'sound', 'notifications.kinds.errored': 'silent', 'notifications.kinds.done': 'banner', 'notifications.kinds.exited': 'silent', 'notifications.kinds.approval': 'sound',
   'notifications.treeDoneSummary': true, 'notifications.quietHours': undefined,
-  'limits.maxDepth': 3, 'limits.maxChildren': 8, 'limits.stallMinutes': 5, 'limits.maxMessagesPer10Min': 20,
+  'limits.maxDepth': 3, 'limits.maxChildren': 8, 'limits.stallMinutes': 5, 'limits.maxMessagesPer10Min': 20, 'limits.nodeCapUsd': undefined, 'limits.treeCapUsd': undefined,
   'agora.enabled': 'auto', 'agora.pollSeconds': 5, 'agora.lead': false,
 } satisfies Flat;
 
@@ -235,13 +239,18 @@ function readLayer(path: string, isHome: boolean): ConfigFile | undefined {
   return r.success ? r.data : ConfigFile.safeParse(data).data;
 }
 
+/** A lower spend cap is stricter; no cap is the least strict. */
+const capStrictness = (value: unknown) => (value === undefined ? -Infinity : -(value as number));
+
 /**
- * How strict each approvals value is: higher asks the human more often. An agent can edit its project file, so a project
+ * How strict each approvals value and spend cap is: higher asks the human more often. An agent can edit its project file, so a project
  * value applies only when it is at least as strict as the home file's value, or the default when home does not set it.
  */
 const STRICTNESS: Partial<Record<Key, (value: unknown) => number>> = {
   'approvals.close': (value) => ['always', 'done', 'never'].indexOf(value as string),
   'approvals.merge': (value) => (value ? 0 : 1),
+  'limits.nodeCapUsd': capStrictness,
+  'limits.treeCapUsd': capStrictness,
 };
 
 /** Each key's effective value and where it came from: the first file that sets it, else 'default'. */
@@ -256,8 +265,9 @@ export function configEntries(cwd: string | null, home = homeDir()): Record<Key,
       const limit = set[1] ?? { value: fallback, source: 'default' };
       if (strictness(set[0].value) < strictness(limit.value)) {
         const [value, instead] = [JSON.stringify(set[0].value), JSON.stringify(limit.value)];
-        warn(set[0].source, `${key}: ${value} asks the human less often than allowed, so ${instead} (${limit.source === 'default' ? 'the default' : `from ${homeFile}`}) applies instead. `
-          + `A project file may only make approvals stricter, because agents can edit it; to allow ${value}, set ${key} to ${value} in ${homeFile}`);
+        const cap = key.startsWith('limits.'), what = cap ? 'is a higher spend cap than allowed' : 'asks the human less often than allowed';
+        warn(set[0].source, `${key}: ${value} ${what}, so ${instead ?? 'no cap'} (${limit.source === 'default' ? 'the default' : `from ${homeFile}`}) applies instead. `
+          + `A project file may only make ${cap ? 'spend caps' : 'approvals'} stricter, because agents can edit it; to allow ${value}, set ${key} to ${value} in ${homeFile}`);
         set = set.slice(1);
       }
     }

@@ -561,6 +561,24 @@ describe('restart drain', () => {
   });
 });
 
+describe('spend cap', () => {
+  it('holds pastes to a capped target past the TTL, never steers it, and delivers once the cap is lifted', async () => {
+    let stop: string | undefined = 'its spend cap is reached';
+    const c = Object.assign(Object.create(m), { capStop: (id: string) => (id === 'a' ? stop : undefined) }) as Mgr;
+    const held = await deliver(c, 'p', 'a', 'more work');
+    expect(held).toMatchObject({ outcome: 'queued', detail: 'held: its spend cap is reached' });
+    m.set('a', { state: 'working' });
+    expect((await deliver(c, 'b', 'a', 'urgent', { mode: 'now' })).steer).toBeUndefined();
+    expect(m.typed).toEqual([]); // no Esc: the turn in progress finishes
+    await vi.advanceTimersByTimeAsync(2 * QUEUE_TTL_MS);
+    expect(messageStatus(c, 'p', held.messageId!)?.outcome).toBe('queued');
+    stop = undefined;
+    m.set('a', { state: 'done', doneSource: 'stop' }); // the raised cap shows the node again, which drains its queue
+    await vi.advanceTimersByTimeAsync(0);
+    expect(messageStatus(c, 'p', held.messageId!)?.outcome).toBe('delivered');
+  });
+});
+
 describe('steer (mode now)', () => {
   it('to an idle target behaves like queue: pasted at once, no Esc, no steer line', async () => {
     const r = await deliver(m.mgr, 'a', 'b', 'hi', { mode: 'now' });

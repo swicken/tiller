@@ -3,6 +3,7 @@ import { isAgentKind, PROFILE_LABELS, profileFor, type AgoraState, type NodeView
 import { fmtTokens, shortModel } from '../../src/shared/format';
 import { CtxBar, DiffCounts, outcomeLabel, StateDot } from '../controls/Bits';
 import { AgoraCardView } from '../agora/AgoraCard';
+import { SpendCapFacts } from '../controls/SpendCap';
 import { Icon } from '../controls/icons';
 import { accountMismatch, KIND_LABEL, kindTag, statusKind } from './tree';
 import { readPreference, useResizeHandle } from './useResizeHandle';
@@ -112,6 +113,7 @@ export function SidebarInspector({ node, agora, onClose }: { node: NodeView | nu
         {agent && <><h3>Context</h3><p>{s.contextPct !== undefined ? <CtxBar pct={s.contextPct} /> : 'Not reported'}
           {s.contextTokens !== undefined && s.contextWindow !== undefined && <span className="inspector-tokens">{fmtTokens(s.contextTokens)} / {fmtTokens(s.contextWindow)} tokens</span>}
         </p></>}
+        {agent && <SpendCapFacts node={node} row={row} />}
         <h3>Completion</h3>
         <dl className="inspector-facts">
           {row('Reported outcome', node.outcome ? <span title="Reported task outcome">{outcomeLabel(node.outcome)}</span> : 'Not reported')}

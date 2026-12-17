@@ -31,7 +31,7 @@ const LOG_TEXT_CHARS = 32_000;
 export const HUMAN = 'human';
 export const DAEMON = 'tiller';
 
-export type Mgr = Pick<NodeManager, 'view' | 'session' | 'on' | 'off' | 'input' | 'logEvent' | 'projectDir'> & Partial<Pick<NodeManager, 'home' | 'runtimes' | 'draining' | 'sessionDirOf'>>;
+export type Mgr = Pick<NodeManager, 'view' | 'session' | 'on' | 'off' | 'input' | 'logEvent' | 'projectDir'> & Partial<Pick<NodeManager, 'home' | 'runtimes' | 'draining' | 'sessionDirOf' | 'capStop'>>;
 interface DeliverOpts {
   /** "now" interrupts a working target and delivers at once; default "queue". */
   mode?: SendMode;
@@ -179,6 +179,8 @@ const readyFor = (v: NodeView, e: Entry | undefined) => verifiedIdle(v) || (!!e?
 const busy = (v: NodeView | undefined) => v?.status.state === 'working';
 const gone: SendResult = { outcome: 'gone', retryable: false, detail: 'target does not exist or has exited' };
 const changingHarness = (m: Mgr, id: string) => m.runtimes?.get(id)?.busy === 'changing harness';
+/** A spend cap holds new work for the target: its messages wait, without expiring, until the human raises the cap. */
+const capped = (m: Mgr, id: string) => m.capStop?.(id);
 const oneLine = (s: string) => s.replace(/[\r\n]+/g, ' ');
 
 /** The envelope line that marks a steer (see conversation.ts, which parses envelopes). */
@@ -198,6 +200,8 @@ async function attempt(m: Mgr, e: Entry): Promise<Attempt> {
   const check = (): Attempt | undefined => {
     const v = m.view(e.to);
     if (m.draining) return { wait: 'deliveries are held until the daemon restarts' };
+    const stop = capped(m, e.to);
+    if (stop) return { wait: `held: ${stop}` };
     if (changingHarness(m, e.to)) return { wait: 'target is changing harness' };
     if (!v || v.status.exited) return { result: gone };
     if (!readyFor(v, e)) return { wait: `target is ${v.status.state}${v.status.doneSource ? ` (done via ${v.status.doneSource})` : ''}, not verified idle` };
@@ -275,7 +279,7 @@ function enqueue(m: Mgr, s: State, e: Entry, detail: string): SendResult {
     e.timer = setTimeout(() => locked(s, e.to, async () => {
       const i = q.indexOf(e);
       if (i < 0) return;
-      if (m.draining) return arm(); // held for a restart: the hold is not the target's delay
+      if (m.draining || capped(m, e.to)) return arm(); // held for a restart or a spend cap: the hold is not the target's delay
       q.splice(i, 1);
       setResult(s, e.id, { outcome: 'expired', retryable: true, detail: 'target never became idle within 5 min', messageId: e.id });
       scheduleRetry(m, s, e.to);
@@ -402,7 +406,7 @@ function armInbox(m: Mgr, s: State, i: InboxItem): void {
         unconfirmed(m, i.to, i.msg.id);
         return;
       }
-      if (m.draining || busy(m.view(i.to)) || (i.claimed && modLive(s, i.to))) return arm(QUEUE_TTL_MS);
+      if (m.draining || capped(m, i.to) || busy(m.view(i.to)) || (i.claimed && modLive(s, i.to))) return arm(QUEUE_TTL_MS);
       takeInbox(s, i.to, i.msg.id, { outcome: 'expired', retryable: true, detail: 'not picked up by the target within 5 min' });
     }, ms);
     i.timer.unref();
@@ -440,13 +444,14 @@ export function markModLive(m: Mgr, nodeId: string): void {
 }
 
 /**
- * GET /inbox: the node's unacked messages, oldest first; while deliveries are held for a restart, only those its mod
- * has already claimed. Every poll marks the node mod-live.
+ * GET /inbox: the node's unacked messages, oldest first; while deliveries are held for a restart or a spend cap, only
+ * those its mod has already claimed. Every poll marks the node mod-live.
  */
 export function inbox(m: Mgr, nodeId: string): InboxMessage[] {
   if (changingHarness(m, nodeId)) return [];
   markModLive(m, nodeId);
-  return (stateOf(m).inbox.get(nodeId) ?? []).filter((i) => i.claimed || !m.draining).map((i) => ({ ...i.msg, ...(i.claimed ? { claimed: true } : {}) }));
+  const held = m.draining || !!capped(m, nodeId);
+  return (stateOf(m).inbox.get(nodeId) ?? []).filter((i) => i.claimed || !held).map((i) => ({ ...i.msg, ...(i.claimed ? { claimed: true } : {}) }));
 }
 
 /** POST /ack: the mod submitted the message, so it is delivered. False if it is not (or no longer) in that node's inbox. */
@@ -456,7 +461,7 @@ export function ack(m: Mgr, nodeId: string, id: string): boolean {
 
 /** POST /claim: the mod is about to submit the message, so it can no longer be withdrawn. False if it is not in that node's inbox. */
 export function claim(m: Mgr, nodeId: string, id: string): boolean {
-  if (changingHarness(m, nodeId) || m.draining) return false;
+  if (changingHarness(m, nodeId) || m.draining || capped(m, nodeId)) return false;
   const s = stateOf(m);
   const i = s.inbox.get(nodeId)?.find((x) => x.msg.id === id);
   if (!i) return false;
@@ -513,6 +518,8 @@ function queueInbox(m: Mgr, s: State, e: Entry): SendResult {
   if ((s.inbox.get(e.to)?.length ?? 0) >= QUEUE_CAP) return { outcome: 'queueFull', retryable: true, detail: `${QUEUE_CAP} messages already queued for ${e.to}` };
   addInbox(m, s, inboxItem(e, Date.now()));
   saveInbox(s);
+  const stop = capped(m, e.to);
+  if (stop) return { outcome: 'queued', retryable: false, detail: `held: ${stop}` };
   return e.steer
     ? { outcome: 'queued', retryable: false, steer: true, detail: 'the target\'s mod interrupts its turn and submits the message; delivery is confirmed when it does' }
     : { outcome: 'queued', retryable: false, detail: 'queued for the target\'s mod; delivery is confirmed when it submits the message' };
@@ -610,7 +617,8 @@ export async function deliver(m: Mgr, fromId: string, toId: string, text: string
   const label = opts.fromLabel ?? (from ? `${oneLine(from.title)} (${fromId})` : fromId);
   // A steer interrupts only a working target; to an idle (or blocked, or waiting) one, "now" is the same as "queue".
   // While a restart waits for turns to end, it queues too.
-  const steer = opts.mode === 'now' && busy(target) && !m.draining;
+  // Nor while a spend cap holds the target's work: its turn in progress is left to finish.
+  const steer = opts.mode === 'now' && busy(target) && !m.draining && !capped(m, toId);
   const entry: Entry = { id, from: fromId, to: toId, label: oneLine(label), replyTo: opts.replyTo === undefined ? fromId : opts.replyTo, text, steer };
   if (opts.inbox || modLive(s, toId) || adapterFor(target).capabilities.inbox) return out(queueInbox(m, s, entry)); // the mod aborts the turn itself
   if (steer) {

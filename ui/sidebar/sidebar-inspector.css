@@ -24,3 +24,7 @@
 #sidebar-inspector details { margin-top: 10px; font-size: 12px; }
 #sidebar-inspector summary { cursor: pointer; color: var(--dim); }
 #sidebar-inspector summary:hover { color: var(--fg); }
+#sidebar-inspector .spend-cap-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#sidebar-inspector .spend-cap-form input { width: 7ch; height: 24px; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); color: var(--fg); font: inherit; }
+#sidebar-inspector .spend-cap-form .warn { color: var(--needs); font-weight: 600; }
+#sidebar-inspector .spend-cap-form .bad { color: var(--bad); font-weight: 600; }

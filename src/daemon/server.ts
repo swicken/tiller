@@ -80,6 +80,7 @@ const clientMessage = z.discriminatedUnion('t', [
   z.object({ t: z.literal('followup'), id, prompt: z.string().min(1), title: z.string().min(1).optional() }),
   z.object({ t: z.literal('send'), id, text: z.string().min(1), mode: z.enum(['queue', 'now']).optional() }),
   z.object({ t: z.literal('mute'), id, muted: z.boolean() }),
+  z.object({ t: z.literal('cap'), id, usd: z.number().positive().nullable(), tree: z.boolean().optional() }),
   z.object({ t: z.literal('suggestion'), id, action: z.enum(['insert', 'dismiss']), at: z.number() }),
   z.object({ t: z.literal('sessionOrder'), ids: z.array(id).max(10_000) }),
   z.object({ t: z.literal('dnd'), on: z.boolean(), minutes: z.number().positive().max(7 * 24 * 60).optional() }),
@@ -331,6 +332,9 @@ export async function startServer(manager: NodeManager, opts: { port?: number } 
       case 'send': sendTo(c, { t: 'sent', id: m.id, result: await deliver(manager, HUMAN, m.id, m.text, { mode: m.mode }) }); return;
       case 'mute':
         if (!manager.mute(m.id, m.muted)) sendTo(c, { t: 'error', message: `no such node: ${m.id}`, id: m.id });
+        return;
+      case 'cap':
+        if (!manager.setCap(m.id, m.usd, m.tree)) sendTo(c, { t: 'error', message: `no such node: ${m.id}`, id: m.id });
         return;
       case 'dnd': setDnd(m.on, m.minutes); return;
       case 'sessionOrder': manager.setSessionOrder(m.ids); return;
